@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:59.832983+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:38:48.631696+00:00",
+    "coverArtUpdatedAt": "2026-12-01T19:19:13.479874+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:38:48.622536+00:00",
+      "deployedAt": "2026-12-01T19:19:13.466834+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Pop groups of matching toy cubes and combine rockets and bombs to meet each board's color goals.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:38:48.959Z",
-  "sourceCommit": "7dc8231d6982ca0d8c1f98166fe76fba1d7bb806",
-  "bytesReceived": 2314211,
-  "archiveSha256": "0c68ab02c522419c22e06e38e47eaa60f3baaaac712ecbae6029119252df06be",
+  "publishedAt": "2026-12-01T19:19:13.651Z",
+  "sourceCommit": "391fe14ddb3c2fa9b5e54d6c88ef911355790428",
+  "bytesReceived": 2314289,
+  "archiveSha256": "e972315fa90789c0c67b13fd2eec4c315cb7f1bcefed96a4b1c69cd2ca9055d7",
   "indexSha256": "ba03eee1ee524bd2bc8f213aa2dbf4941f5ab1ef681d95b45e16eea10bcdb5fb",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2314211,
+    "bytesReceived": 2314289,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
