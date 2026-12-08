@@ -19,6 +19,7 @@ const BOARD_FILE = path.join(DATA_DIR, 'daily-boards.json');
 
 const Rules = require('./js/rules.js');
 const Content = require('./js/content.js');
+const Contest = require('./js/contest.js');
 const RNG = require('./js/rng.js');
 
 const MIME = {
@@ -134,6 +135,40 @@ const server = http.createServer((req, res) => {
   // ---------- API ----------
   if (p === '/api/v1/time') {
     json(res, 200, { now: Date.now() });
+    return;
+  }
+  if (p === '/api/v1/contest/board' && req.method === 'GET') {
+    const window = Contest.windowAt(Date.now());
+    const scores = loadBoards().contests?.[window.opens] ?? [];
+    json(res, 200, {
+      ...window,
+      entries: scores.slice(0, 50).map(({ name, score }) => ({ name, score }))
+    });
+    return;
+  }
+  if (p === '/api/v1/contest/submit' && req.method === 'POST') {
+    if (rateLimited(req.socket.remoteAddress || 'anon')) { json(res, 429, { error: 'rate limited' }); return; }
+    readBody(req).then(body => {
+      const now = Date.now();
+      const window = Contest.windowAt(now);
+      if (!window.active) { json(res, 409, { error: 'contest closed' }); return; }
+      const score = Contest.verifiedScore(now, body?.envelope);
+      if (score === null) { json(res, 422, { error: 'invalid contest replay' }); return; }
+      const name = String(body.name || 'Guest').slice(0, MAX_NAME).replace(/[<>&"]/g, '') || 'Guest';
+      const boards = loadBoards();
+      boards.contests ||= {};
+      const current = boards.contests[window.opens] ?? [];
+      const previous = current.find(entry => entry.name === name);
+      const best = previous && previous.score >= score ? previous : { name, score, at: now };
+      const ordered = current.filter(entry => entry.name !== name).concat(best)
+        .sort((a, b) => b.score - a.score || a.at - b.at || a.name.localeCompare(b.name));
+      boards.contests[window.opens] = ordered.slice(0, 100);
+      Object.keys(boards.contests).sort((a, b) => Number(b) - Number(a)).slice(8)
+        .forEach(key => delete boards.contests[key]);
+      saveBoards(boards);
+      const rank = ordered.indexOf(best) + 1;
+      json(res, 200, { ok: true, score, rank: rank <= 100 ? rank : null });
+    }).catch(error => json(res, 400, { error: error.message }));
     return;
   }
   if (p === '/api/v1/daily/board' && req.method === 'GET') {

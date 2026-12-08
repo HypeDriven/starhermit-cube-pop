@@ -25,7 +25,7 @@ import { clipboard, frame, levelSettings, onFixedUpdate, onPreferencesChange, on
 import { onAction, onPointerButton, onPointerMove, onTouch } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, RNG, Rules, Sess, type Cfg, type Lesson, type RoundSession, type RulesEvent, type State, type Theme } from "./classic.ts";
+import { Contest, Content, RNG, Rules, Sess, type Cfg, type Lesson, type ObjectiveKind, type RoundSession, type RulesEvent, type State, type Theme } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { N, SH, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -34,9 +34,9 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
 
-export type Screen = "title" | "journey" | "daily" | "practice" | "challenge" | "score" | "learn" | "achievements" | "settings" | "help" | "game";
+export type Screen = "title" | "journey" | "daily" | "contest" | "practice" | "challenge" | "score" | "learn" | "achievements" | "settings" | "help" | "game";
 export type Phase = "title" | "mode-select" | "preparing" | "countdown" | "active" | "paused" | "resolving" | "results";
-type ListName = "journey" | "practice" | "challenge" | "learn" | "daily" | "score";
+type ListName = "journey" | "practice" | "challenge" | "learn" | "daily" | "score" | "contest";
 
 const STEP_MS = 1000 / 60;
 let steps = 0;
@@ -59,10 +59,12 @@ export const app = {
   timeWarned: false,
   currentList: null as ListName | null,
   currentIdx: 0,
+  journeyChapter: "classic",
   countdown: null as { i: number; left: number } | null,
   /** ms of the pop animation left (fixed steps), then its completion. */
   resolve: null as { left: number; done: () => void } | null,
-  lesson: null as { firstRun: boolean; lesson: Lesson | null } | null,
+  gain: null as { text: string; left: number } | null,
+  lesson: null as { firstRun: boolean; lesson: Lesson | null; tip?: [string, string] } | null,
   resultsLesson: null as Lesson | null,
   lb: null as { posted: boolean; rank: number | null } | "posting" | null,
   daily: { name: "", status: "", busy: false },
@@ -79,9 +81,13 @@ export function announce(text: string, assertive = false): void {
   if (text) ui.announce(text.slice(0, 500), { politeness: assertive ? "assertive" : "polite" });
 }
 /** js/ui.js toast(): 2.6 s by default; `selectable` (an invite link) stays readable in it. */
-export function toast(text: string, seconds = 2.6, selectable?: string): void {
-  if (selectable) { app.toast = { text, until: now() + seconds, selectable }; return; }
-  ui.toast!(text, { duration: seconds, position: "bottom", offset: 16, style: "toast", dismissible: false });
+export function toast(text: string, seconds = 2.6, selectable?: string, alreadyAnnounced = false): void {
+  if (selectable || (app.screen === "game" && !app.overlay)) {
+    app.toast = { text, until: now() + seconds, ...(selectable ? { selectable } : {}) };
+    if (!alreadyAnnounced) announce(text);
+    return;
+  }
+  ui.toast!(text, { duration: seconds, position: "bottom", offset: 16, style: "toast", dismissible: false, announce: !alreadyAnnounced });
 }
 export function click(): void { audio.cue("click"); }
 export function highContrast(): boolean { return ui.preferences().highContrast; }
@@ -102,6 +108,7 @@ export function show(screen: Screen, focus: string | null = null): void {
   app.confirmReset = false;
   ui.setFocus(null);
   if (screen !== "game") app.phase = screen === "title" ? "title" : "mode-select";
+  if (screen === "contest") void platform.refreshContestStandings(Contest.windowAt(platform.nowMs()).opens);
   render.setActive(screen === "game" && !!app.session);
 }
 export function goHome(): void { show("title", "btn-play"); }
@@ -128,8 +135,10 @@ export function back(): void {
 
 // ------------------------------------------------------------------ rounds
 export function startJourney(i: number): void {
+  const level = Content.JOURNEY[i]!;
   app.currentList = "journey"; app.currentIdx = i;
-  startRound(Content.JOURNEY[i]!);
+  app.journeyChapter = level.episode?.id ?? "classic";
+  startRound(level);
 }
 /** Title › Play: the next uncompleted journey stage. */
 export function play(): void {
@@ -146,9 +155,21 @@ export function startLesson(i: number): void {
 }
 export function startList(list: "practice" | "challenge", i: number): void {
   app.currentList = list; app.currentIdx = i;
-  startRound((list === "practice" ? Content.PRACTICE : Content.CHALLENGES)[i]!);
+  if (list === "challenge") { startRound(Content.CHALLENGES[i]!); return; }
+  // Each Practice deal is a new wall (Retry replays the same one); the first is the preset's own.
+  const preset = Content.PRACTICE[i]!;
+  const key = "cubepop:practice-deals:" + preset.id;
+  const deals = Sess.readLS<number>(key, 0);
+  Sess.writeLS(key, deals + 1);
+  startRound(deals ? { ...preset, seed: ((preset.seed ?? 0) + deals) >>> 0 } : preset);
 }
 export function startDaily(): void { app.currentList = "daily"; app.currentIdx = 0; startRound(dailyCfg()); }
+export function startContest(): void {
+  const cfg = Contest.config(platform.nowMs());
+  if (!cfg) { show("contest"); return; }
+  app.currentList = "contest"; app.currentIdx = 0;
+  startRound(cfg);
+}
 export function startScore(): void {
   app.currentList = "score"; app.currentIdx = 0;
   // A fresh seed per run (the browser build's Math.random seed), from the platform's clock.
@@ -170,6 +191,7 @@ function startRound(cfg: Cfg, lesson: Lesson | null = null): void {
   app.resultsLesson = null;
   app.lb = null;
   app.resolve = null;
+  app.gain = null;
   app.session = new Sess.Session(cfg, lesson ? { lesson, forcedGrid: lesson.force.grid, forcedSpecials: lesson.force.specials ?? [] } : {});
   app.cmdSeq = 0;
   app.timeWarned = false;
@@ -185,6 +207,8 @@ function startRound(cfg: Cfg, lesson: Lesson | null = null): void {
   // Lesson guidance, or the first-run rule card until the first successful pop.
   if (lesson) app.lesson = { firstRun: false, lesson };
   else if (!Sess.loadAchievements()["first-pop"]) app.lesson = { firstRun: true, lesson: null };
+  // A stage's own tip (a new mechanic) shows until its first pop, until the stage is cleared.
+  else if (cfg.intro && !progress().completed[cfg.id]) app.lesson = { firstRun: true, lesson: null, tip: [cfg.name, cfg.intro] };
   else app.lesson = null;
   const themeIdx = Content.THEMES.indexOf(themeById(cfg.theme || settings.theme));
   audio.startAmbience();
@@ -194,7 +218,8 @@ function startRound(cfg: Cfg, lesson: Lesson | null = null): void {
     s.startPerf = Sess.Session.now();
     app.phase = "active";
     app.inputLocked = false;
-    announce(cfgName(cfg) + ". " + (lesson ? T(lesson.text) : T("Fill the goals to win.") + " " + legalSummary()));
+    const objective = cfg.kind === "contest" ? T("Score as many points as you can.") : T("Fill the goals to win.");
+    announce(cfgName(cfg) + ". " + (lesson ? T(lesson.text) : objective + " " + legalSummary()));
     setFocus(0, 0);
   });
 }
@@ -202,6 +227,7 @@ export function restartRound(): void {
   if (!app.session) return;
   click();
   const { cfg, lesson } = app.session;
+  if (cfg.kind === "contest") { startContest(); return; }
   startRound(cfg, lesson);
 }
 
@@ -213,7 +239,9 @@ export function legalSummary(): string {
 let countdownDone: (() => void) | null = null;
 const COUNT = ["3", "2", "1", N("Pop!")];
 function runCountdown(done: () => void): void {
-  if (preferences().reducedMotion) { done(); return; }
+  const cfg = app.session!.state.cfg;
+  // Only clocked rounds count down; untimed puzzles start at once.
+  if (preferences().reducedMotion || (!cfg.timeLimitSec && cfg.kind !== "contest")) { done(); return; }
   app.phase = "countdown";
   countdownDone = done;
   app.countdown = { i: 0, left: 0 };
@@ -237,6 +265,9 @@ export function countdownText(): string | null {
 function goalsFilled(st: State): number {
   let n = 0;
   for (const g of Object.keys(st.cfg.goals)) if ((st.goals[g] ?? 0) >= st.cfg.goals[g]!) n++;
+  for (const goal of Object.keys(st.cfg.objectives ?? {}) as ObjectiveKind[]) {
+    if ((st.objectives?.[goal] ?? 0) >= (st.cfg.objectives?.[goal] ?? 1)) n++;
+  }
   return n;
 }
 
@@ -254,19 +285,26 @@ export function previewAt(r: number, c: number): void {
   if (!cell) { render.setHoverGroup([]); return; }
   if (cell.s !== 0) { render.setHoverGroup(Rules.blastCells(st, r, c, cell.s), false); return; }
   const grp = Rules.groupAt(st, r, c);
-  render.setHoverGroup(grp, grp.length < (st.cfg.minGroup || 2));
+  render.setHoverGroup(grp, grp.length < (st.cfg.minGroup || 2), grp.length >= (st.cfg.rocketAt || 99));
 }
 /** A cell's spoken description (js/ui.js board mirror). */
 export function cellLabel(r: number, c: number): string {
   const st = app.session!.state;
   const cell = st.grid[r]?.[c];
+  const obstacle = st.obstacles?.[r]?.[c];
   let desc: string;
-  if (!cell) desc = T("empty");
+  if (obstacle) {
+    const title = {
+      cover: N("Covered cube"), lock: N("Locked cube"), box: N("Box"), spill: N("Spill"),
+    }[obstacle.kind];
+    desc = obstacle.hp > 1 ? T("{name}, {n} hits left", { name: T(title), n: obstacle.hp }) : T(title);
+  } else if (!cell) desc = T("empty");
   else {
     const colorName = T(colorLabel(cell.c).label);
     if (cell.s === 1) desc = T("{color} row rocket", { color: colorName });
     else if (cell.s === 2) desc = T("{color} column rocket", { color: colorName });
     else if (cell.s === 3) desc = T("{color} bomb", { color: colorName });
+    else if (cell.drop) desc = T("{color} delivery cube", { color: colorName });
     else desc = T("{color}, group of {n}", { color: colorName, n: Rules.groupAt(st, r, c).length });
   }
   return T("Row {r} column {c}: {desc}", { r: r + 1, c: c + 1, desc });
@@ -278,6 +316,7 @@ export function tryPop(r: number, c: number): void {
   if (s.state.terminal) return;
   const id = "c" + ++app.cmdSeq + "-" + steps.toString(36);
   const goalsBefore = goalsFilled(s.state);
+  const scoreBefore = Rules.currentScore(s.state);
   const res = s.pop(r, c, id);
   if (!res.ok) {
     if (res.duplicate) return;
@@ -285,11 +324,14 @@ export function tryPop(r: number, c: number): void {
     const why = ({
       "group-too-small": T("That cube is not in a group of {n} or more.", { n: s.state.cfg.minGroup || 2 }),
       "empty-cell": T("That cell is empty."),
+      "blocked-cell": s.state.grid[r]?.[c]?.drop
+        ? T("Clear cubes beneath this marked cube to deliver it.")
+        : T("Blast cubes next to the obstacle to damage it."),
       "bad-location": T("That cell is outside the wall."),
       "game-ended": T("The round is over."),
     } as Record<string, string>)[res.reason ?? ""] ?? T("That move is not allowed.");
     announce(why, true);
-    toast(why);
+    toast(why, undefined, undefined, true);
     render.setHoverGroup([], true);
     return;
   }
@@ -297,6 +339,10 @@ export function tryPop(r: number, c: number): void {
   app.inputLocked = true;
   if (!res.state.terminal && goalsFilled(res.state) > goalsBefore) audio.cue("goalFill");
   render.setHintCell(null);
+  render.setHoverGroup([]);
+  // Big pops call out what they earned.
+  const gained = Rules.currentScore(res.state) - scoreBefore;
+  app.gain = gained >= 100 ? { text: "+" + gained, left: 1100 } : null;
   const round = s;
   handleEvents(res.events, round.state, () => {
     // The player may have restarted or left while the animation played out.
@@ -327,6 +373,8 @@ function handleEvents(events: RulesEvent[], next: State, done: () => void): void
       case "wave": audio.cue("wave", e.wave ?? 0); announce(T("Wave {n} complete. New goals, +{moves} moves in the bank.", { n: e.wave!, moves: e.moveBank! })); break;
     }
   }
+  const firstRocket = sawRocket && !Sess.loadAchievements()["first-rocket"];
+  const firstBomb = sawBomb && !Sess.loadAchievements()["first-bomb"];
   // Achievements that fire mid-round.
   if (sawRocket) award("first-rocket");
   if (sawBomb) award("first-bomb");
@@ -335,6 +383,12 @@ function handleEvents(events: RulesEvent[], next: State, done: () => void): void
   if (events.some((e) => e.type === "pop")) {
     award("first-pop");
     if (app.lesson?.firstRun) app.lesson = null;
+  }
+  // The first rocket or bomb ever forged says what to do with it, until a special is fired.
+  if (!app.session!.lesson) {
+    if (events.some((e) => e.type === "fire")) app.lesson = null;
+    if (firstBomb) app.lesson = { firstRun: false, lesson: null, tip: [N("Bombs"), N("A group of 8+ leaves a bomb. Tap it to clear a 3×3 area around it.")] };
+    else if (firstRocket) app.lesson = { firstRun: false, lesson: null, tip: [N("Rockets"), N("A group of 5+ leaves a rocket on the tapped cube. Tap the rocket to clear its whole row or column. Taller groups make column rockets; wider groups make row rockets.")] };
   }
   if (app.session!.state.score.bestGroup >= 12) award("big-group");
   const dur = render.playEvents(events, next);
@@ -348,7 +402,7 @@ function endRound(): void {
   app.inputLocked = true;
   const st = s.state;
   const won = !!st.terminal?.won;
-  audio.cue(won ? "win" : "lose");
+  audio.cue(won || s.kind === "contest" ? "win" : "lose");
   s.clearSnapshot();
   const p = progress();
   if (won) {
@@ -356,9 +410,9 @@ function endRound(): void {
     if (s.kind === "journey") {
       p.completed[st.cfg.id] = true;
       p.stars[st.cfg.id] = Math.max(p.stars[st.cfg.id] ?? 0, s.stars());
-      const doneCount = Content.JOURNEY.filter((l) => p.completed[l.id]).length;
+      const doneCount = Content.JOURNEY.slice(0, Content.CLASSIC_JOURNEY_COUNT).filter((l) => p.completed[l.id]).length;
       if (doneCount >= 20) award("journey-half");
-      if (doneCount >= Content.JOURNEY.length) award("journey-done");
+      if (doneCount >= Content.CLASSIC_JOURNEY_COUNT) award("journey-done");
     }
     if (s.kind === "challenge") p.stars[st.cfg.id] = Math.max(p.stars[st.cfg.id] ?? 0, s.stars());
     if (s.kind === "daily" && st.cfg.date) {
@@ -382,19 +436,25 @@ function endRound(): void {
     Sess.writeLS(Sess.LS.dailyBest, db);
   }
   announce(T("Round over. {reason} Score {score}.", { reason: resultReason(st), score: st.score.total }));
-  postToLeaderboard(st.score.total);
+  // Practice is unranked.
+  if (s.kind === "practice") app.lb = null;
+  else postToLeaderboard(st.score.total, s.kind === "contest" ? s.envelope() : undefined);
   app.daily = { name: platform.signedIn() ? platform.displayName() : Sess.readLS<string>("cubepop:name", ""), status: "", busy: false };
   openResults();
 }
 function openResults(): void {
   app.overlay = "results";
   app.openedFrame = frame().frame;
-  app.focusNext = "btn-results-retry";
+  app.focusNext = hasNext() ? "btn-results-next" : "btn-results-retry";
   ui.setFocus(null);
 }
 export function resultReason(st: State): string {
+  if (st.cfg.kind === "contest" && (st.terminal?.reason === "time-up" || st.terminal?.reason === "move-limit")) {
+    return T("Contest run complete");
+  }
   return ({
-    "goals-complete": T("All goals complete!"), "move-limit": T("Out of moves"), "time-up": T("Time is up"), resigned: T("Round resigned"),
+    "goals-complete": T("All goals complete!"), "move-limit": T("Out of moves"), "time-up": T("Time is up"),
+    "board-blocked": T("The wall is blocked"), resigned: T("Round resigned"),
   } as Record<string, string>)[st.terminal?.reason ?? ""] ?? T("Round over");
 }
 export function award(key: string): boolean {
@@ -402,17 +462,17 @@ export function award(key: string): boolean {
   const def = Content.ACHIEVEMENTS.find((a) => a.key === key);
   const name = def ? T(def.name) : key;
   audio.cue("achievement");
-  toast(T("Achievement: {name}", { name }));
+  toast(T("Achievement: {name}", { name }), undefined, undefined, true);
   announce(T("Achievement unlocked: {name}", { name }));
   return true;
 }
 /** Signed in only: post the round total and show the player's board rank (js/ui.js postToLeaderboard). */
-function postToLeaderboard(total: number): void {
+function postToLeaderboard(total: number, evidence?: Record<string, unknown>): void {
   app.lb = null;
   if (!platform.signedIn()) return;
   app.lb = "posting";
   const round = app.session;
-  void platform.postLeaderboard(total).then((r) => { if (app.session === round) app.lb = r; });
+  void platform.postLeaderboard(total, evidence).then((r) => { if (app.session === round) app.lb = r; });
 }
 export function leaderboardLine(): string | null {
   const r = app.lb;
@@ -468,12 +528,14 @@ export function resultsNext(): void {
 }
 export function resultsMenu(): void {
   click();
+  const fromContest = app.session?.kind === "contest";
   app.overlay = null;
   app.session = null;
   audio.stopMusic();
   audio.stopAmbience();
   render.clear();
-  goHome();
+  if (fromContest) show("contest", "btn-contest-play");
+  else goHome();
 }
 
 // ------------------------------------------------------------------ pause
@@ -519,14 +581,20 @@ export function resumeSnapshot(): void {
   click();
   const s = Sess.Session.loadSnapshot();
   if (!s) { toast(T("No saved round.")); return; }
+  if (s.kind === "contest" && Contest.config(platform.nowMs())?.id !== s.cfg.id) {
+    s.clearSnapshot();
+    show("contest");
+    return;
+  }
   audio.setSuspended(false);
   app.session = s;
   app.overlay = null;
   app.resolve = null;
   app.resultsLesson = null;
   app.lb = null;
-  app.currentList = (["journey", "practice", "challenge", "daily", "score"].includes(s.kind) ? s.kind : null) as ListName | null;
+  app.currentList = (["journey", "practice", "challenge", "daily", "score", "contest"].includes(s.kind) ? s.kind : null) as ListName | null;
   app.currentIdx = s.kind === "journey" ? Math.max(0, Content.JOURNEY.findIndex((l) => l.id === s.cfg.id)) : 0;
+  if (s.kind === "journey") app.journeyChapter = s.cfg.episode?.id ?? "classic";
   show("game");
   app.phase = "preparing";
   applyTheme(s.cfg);
@@ -561,7 +629,7 @@ export function doHint(): void {
     goal: T("This group fills a goal color."), biggest: T("This is the biggest group."), fire: T("Fire this special."),
   } as Record<string, string>)[h.why] ?? T("Try here.");
   announce(T("Hint: row {r} column {c}. {why}", { r: h.r + 1, c: h.c + 1, why }));
-  toast(T("Hint: {why}", { why }));
+  toast(T("Hint: {why}", { why }), undefined, undefined, true);
 }
 export function doUndo(): void {
   if (!app.session || app.phase !== "active" || app.overlay) return;
@@ -741,6 +809,7 @@ onResume(() => { hidden = false; if (app.phase !== "paused") audio.setSuspended(
 
 onFixedUpdate(() => {
   if (hidden || app.phase === "paused") return;
+  if (app.gain && (app.gain.left -= STEP_MS) <= 0) app.gain = null;
   if (app.countdown) {
     app.countdown.left -= STEP_MS;
     if (app.countdown.left <= 0) {

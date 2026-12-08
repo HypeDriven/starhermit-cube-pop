@@ -30,6 +30,10 @@ export function contentKeys() {
   const add = (...v) => v.forEach((s) => { if (typeof s === 'string' && s) keys.add(s); });
   C.COLORS.forEach((c) => add(c.label));
   C.THEMES.forEach((t) => add(t.name));
+  C.EPISODES.forEach((e) => {
+    add(e.name, e.description);
+    for (const level of e.levels) add(level.episode.part);
+  });
   [...C.JOURNEY, ...C.CHALLENGES, ...C.PRACTICE, C.SCORE_CHASE].forEach((l) => add(l.name, l.intro));
   add(C.dailyConfig('2026-01-01').intro);
   C.tutorialLessons().forEach((l) => add(l.title, l.text));

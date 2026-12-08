@@ -12,6 +12,7 @@ process.on('exit', () => fs.rmSync(testData, { recursive: true, force: true }));
 const server = require('../server.js');
 const Rules = require('../js/rules.js');
 const Content = require('../js/content.js');
+const Contest = require('../js/contest.js');
 
 let BASE;
 
@@ -31,8 +32,8 @@ async function postJSON(path, obj) {
 
   BASE = 'http://127.0.0.1:' + server.address().port;
   // static: launch file + resources
-  for (const p of ['/', '/index.html', '/css/style.css', '/js/rules.js', '/js/render.js',
-                   '/js/ui.js', '/js/main.js', '/vendor/three.module.min.js', '/starhermit.txt']) {
+  for (const p of ['/', '/index.html', '/starhermit.txt', '/native/main.ts', '/js/rules.js',
+                   '/js/contest.js', '/assets/ui-style.json', '/starhermit-files.json']) {
     const r = await get(p);
     assert.strictEqual(r.status, 200, p + ' serves 200, got ' + r.status);
   }
@@ -50,7 +51,53 @@ async function postJSON(path, obj) {
 
   // play the daily deterministically and submit
   const date = Content.utcDateString(Date.now());
-  const cfg = Content.dailyConfig(date);
+  const { state, envelope } = finishRound(Content.dailyConfig(date));
+  const sub = await postJSON('/api/v1/daily/submit', { name: 'SmokeBot', date: date, envelope: envelope });
+  assert.strictEqual(sub.status, 200, 'submit accepted: ' + JSON.stringify(sub.body));
+  assert.strictEqual(sub.body.score, state.score.total, 'server score equals replayed score');
+  assert.ok(sub.body.rank >= 1, 'has a rank');
+  console.log('ok  - daily submit validated + ranked (score ' + sub.body.score + ', rank ' + sub.body.rank + ')');
+
+  const bad = JSON.parse(JSON.stringify(envelope));
+  bad.result.score.total += 1000;
+  const rej = await postJSON('/api/v1/daily/submit', { name: 'CheatBot', date: date, envelope: bad });
+  assert.strictEqual(rej.status, 422, 'tampered score rejected');
+  console.log('ok  - tampered score rejected: ' + rej.body.error);
+
+  const badMove = JSON.parse(JSON.stringify(envelope));
+  badMove.commands[0] = { type: 'pop', id: 'x', r: -5, c: 0 };
+  const invalid = await postJSON('/api/v1/daily/submit', { name: 'BadBot', date, envelope: badMove });
+  assert.strictEqual(invalid.status, 422, 'illegal command rejected');
+  console.log('ok  - illegal command rejected');
+
+  const board = JSON.parse((await get('/api/v1/daily/board?date=' + date)).body);
+  assert.ok(board.entries.some(e => e.name === 'SmokeBot' && e.score === state.score.total), 'board lists entry');
+  console.log('ok  - leaderboard reflects validated entry');
+
+  const realNow = Date.now;
+  try {
+    const friday = Date.parse('2026-12-04T12:00:00Z');
+    Date.now = () => friday;
+    const contest = finishRound(Contest.config(friday));
+    const submit = await postJSON('/api/v1/contest/submit', { name: 'BombBot', envelope: contest.envelope });
+    assert.strictEqual(submit.status, 200, JSON.stringify(submit.body));
+    assert.strictEqual(submit.body.score, contest.state.score.total);
+    const standings = JSON.parse((await get('/api/v1/contest/board')).body);
+    assert.deepStrictEqual(standings.entries, [{ name: 'BombBot', score: contest.state.score.total }]);
+    assert.strictEqual((await postJSON('/api/v1/contest/submit', { envelope })).status, 422);
+    Date.now = () => Date.parse('2026-12-07T00:00:00Z');
+    assert.strictEqual((await postJSON('/api/v1/contest/submit', { envelope: contest.envelope })).status, 409);
+  } finally {
+    Date.now = realNow;
+  }
+  console.log('ok  - contest keeps a separate board and closes at midnight UTC');
+
+  console.log('\nserver smoke test passed');
+  server.close();
+  process.exit(0);
+})().catch(e => { console.error('SMOKE FAIL:', e); process.exit(1); });
+
+function finishRound(cfg) {
   let state = Rules.createGame(cfg);
   const initHash = Rules.hashState(state);
   const commands = [];
@@ -64,7 +111,7 @@ async function postJSON(path, obj) {
     commands.push(cmd);
     state = res.state;
   }
-  assert.ok(state.terminal, 'daily round terminates');
+  assert.ok(state.terminal, 'round terminates');
   const envelope = {
     schema: 1, build: '1.0.0', contentVersion: cfg.version, cfgId: cfg.id, seed: state.seed,
     initHash: initHash, startedOffsetMs: 0, commands: commands,
@@ -74,32 +121,5 @@ async function postJSON(path, obj) {
               moves: state.moves, elapsedMs: state.elapsedMs },
     finalHash: Rules.hashState(state)
   };
-  const sub = await postJSON('/api/v1/daily/submit', { name: 'SmokeBot', date: date, envelope: envelope });
-  assert.strictEqual(sub.status, 200, 'submit accepted: ' + JSON.stringify(sub.body));
-  assert.strictEqual(sub.body.score, state.score.total, 'server score equals replayed score');
-  assert.ok(sub.body.rank >= 1, 'has a rank');
-  console.log('ok  - daily submit validated + ranked (score ' + sub.body.score + ', rank ' + sub.body.rank + ')');
-
-  // tampered envelope must be rejected
-  const bad = JSON.parse(JSON.stringify(envelope));
-  bad.result.score.total += 1000;
-  const rej = await postJSON('/api/v1/daily/submit', { name: 'CheatBot', date: date, envelope: bad });
-  assert.strictEqual(rej.status, 422, 'tampered score rejected');
-  console.log('ok  - tampered score rejected: ' + rej.body.error);
-
-  // illegal move rejected
-  const bad2 = JSON.parse(JSON.stringify(envelope));
-  bad2.commands[0] = { type: 'pop', id: 'x', r: -5, c: 0 };
-  const rej2 = await postJSON('/api/v1/daily/submit', { name: 'BadBot', date: date, envelope: bad2 });
-  assert.strictEqual(rej2.status, 422, 'illegal command rejected');
-  console.log('ok  - illegal command rejected');
-
-  // board reflects the accepted entry
-  const board = JSON.parse((await get('/api/v1/daily/board?date=' + date)).body);
-  assert.ok(board.entries.some(e => e.name === 'SmokeBot' && e.score === state.score.total), 'board lists entry');
-  console.log('ok  - leaderboard reflects validated entry');
-
-  console.log('\nserver smoke test passed');
-  server.close();
-  process.exit(0);
-})().catch(e => { console.error('SMOKE FAIL:', e); process.exit(1); });
+  return { state, envelope };
+}

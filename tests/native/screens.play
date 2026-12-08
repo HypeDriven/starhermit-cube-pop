@@ -3,7 +3,7 @@
 # Help; Escape backs out of the list screens.
 until 300 Cube Pop
 frames 120
-expect Journey 0/40
+expect Journey 0/50
 save title
 click =Daily Challenge
 until 60 Today's board (this device)

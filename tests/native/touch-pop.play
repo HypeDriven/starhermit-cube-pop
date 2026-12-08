@@ -1,16 +1,25 @@
-# Touch: journey stage 1 by touch — Play tapped, the top-left green trio tapped on the wall
-# (it pops: the first-pop achievement), then the tray's Pause and Leave round.
+# viewport 390x844
+# Play and pop the first green group by touch, then verify the score and move count after resuming.
 until 300 Cube Pop
 frames 30
-touch Play: First Pops
+save phone-title
+touch =Play: First Pops
 until 120 Goals
-frames 150
-touch 385 207
+frames 160
+save phone-ready
+touch Row 1 column 1:
 until 120 Achievement: First Pop
-frames 60
-save touch-popped
-touch Pause
+frames 40
+save phone-popped
+touch =Pause
 until 60 Leave round
-frames 10
+save phone-paused
 touch =Leave round
 until 120 Resume saved round
+save phone-left
+touch =Resume saved round
+until 120 Goals
+frames 150
+expect Score 45
+expect Moves 1
+save phone-resumed

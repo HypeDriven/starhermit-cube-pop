@@ -20,7 +20,7 @@
 // every run; adaptive resolution, the frame-rate meter and the pixel-ratio
 // cap are the runtime's.
 import {
-  ACESFilmicToneMapping, AmbientLight, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry,
+  ACESFilmicToneMapping, AmbientLight, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, ConeGeometry,
   CylinderGeometry, DirectionalLight, ExtrudeGeometry, Fog, Group, HemisphereLight, IcosahedronGeometry, InstancedMesh, Matrix4,
   Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, OctahedronGeometry,
   PerspectiveCamera, PlaneGeometry, PMREMGenerator, Plane, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping,
@@ -29,7 +29,7 @@ import {
 } from "starhermit:scene";
 import { OffscreenCanvas } from "starhermit:canvas";
 import { LOW_BURST, MOTE_MAX, type Look } from "./quality.ts";
-import type { RulesEvent, State, Theme } from "./classic.ts";
+import type { ObstacleKind, RulesEvent, State, Theme } from "./classic.ts";
 
 const PI = Math.PI;
 const SPACING = 1.04; // cube pitch on the wall
@@ -41,7 +41,7 @@ const KEY = 2.2;
 type Palette = Theme["palette"];
 interface Entity {
   key: string; color: number; special: number; r: number; c: number;
-  tx: number; ty: number; tz: number; tscale: number; specialMesh?: Group;
+  tx: number; ty: number; tz: number; tscale: number; specialMesh?: Group; dropMesh?: Group;
 }
 interface Anim { e?: Entity; obj?: Vector3; from: Record<string, number>; to: Record<string, number>; t0: number; ms: number }
 
@@ -209,10 +209,21 @@ function starGeo(radius: number, depth: number): BufferGeometry {
   shape.closePath();
   return new ExtrudeGeometry(shape, { depth, bevelEnabled: false }).center();
 }
+function heartGeo(size: number, depth: number): BufferGeometry {
+  const shape = new Shape();
+  for (let i = 0; i < 24; i++) {
+    const t = (i / 24) * PI * 2;
+    const x = (16 * Math.sin(t) ** 3) * size / 16;
+    const y = (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * size / 16;
+    if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  return new ExtrudeGeometry(shape, { depth, bevelEnabled: false }).center();
+}
 /** Per-colour charm shapes reinforce colour (shape ≠ colour-only). */
 function charmGeo(idx: number): BufferGeometry {
   switch (idx % 6) {
-    case 0: return new SphereGeometry(0.14, 10, 8); // cherry: ball
+    case 0: return heartGeo(0.17, 0.07); // cherry: heart
     case 1: return starGeo(0.18, 0.07); // lemon: star
     case 2: return new ConeGeometry(0.14, 0.26, 8); // leaf: cone
     case 3: return new OctahedronGeometry(0.16); // sky: diamond
@@ -377,6 +388,92 @@ function makeSpecialMesh(s: number, colorIdx: number, x: number, y: number): Gro
   return g;
 }
 
+const obstacleColor: Record<ObstacleKind, number> = {
+  cover: 0xc9f9f9, lock: 0xf7c65c, box: 0xe7a064, spill: 0xe27bb9,
+};
+
+function featurePart(
+  g: Group, geometry: BufferGeometry, color: number, x: number, y: number, z: number, opacity = 1,
+): Mesh {
+  const m = new Mesh(geometry, new MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthWrite: opacity === 1 }));
+  m.position.set(x, y, z);
+  g.add(m);
+  return m;
+}
+
+function featureBar(
+  g: Group, width: number, height: number, color: number, x: number, y: number, z: number,
+): Mesh {
+  return featurePart(g, new BoxGeometry(width, height, 0.035), color, x, y, z);
+}
+
+function obstacleMesh(kind: ObstacleKind, hp: number, r: number, c: number): Group {
+  const tile = new Group();
+  const p = cellPos(r, c);
+  tile.position.set(p.x, p.y, 0);
+  const accent = obstacleColor[kind];
+
+  if (kind === "cover") {
+    featurePart(tile, new PlaneGeometry(0.9, 0.9), 0x9ee8ec, 0, 0, 0.64, 0.43);
+    for (const side of [-1, 1]) {
+      featureBar(tile, 0.92, 0.064, accent, 0, side * 0.43, 0.65);
+      featureBar(tile, 0.064, 0.82, 0x55bfd2, side * 0.43, 0, 0.65);
+    }
+    const shine = featurePart(tile, new PlaneGeometry(0.58, 0.095), 0xeaffff, 0.08, 0.15, 0.66, 0.72);
+    shine.rotation.z = PI / 4;
+  } else if (kind === "lock") {
+    featureBar(tile, 0.77, 0.75, 0x32334c, 0, 0, 0.617);
+    featurePart(tile, new TorusGeometry(0.16, 0.051, 5, 16), accent, 0, 0.105, 0.67);
+    featureBar(tile, 0.44, 0.30, accent, 0, -0.091, 0.69);
+    featurePart(tile, new CircleGeometry(0.055, 8), 0x503054, 0, -0.057, 0.713);
+    featureBar(tile, 0.05, 0.105, 0x503054, 0, -0.112, 0.711);
+  } else if (kind === "box") {
+    featurePart(tile, new BoxGeometry(0.89, 0.85, 0.76), 0x8b4d32, 0, 0, 0.04);
+    for (const y of [-0.26, 0, 0.26]) {
+      featureBar(tile, 0.78, 0.222, accent, 0, y, 0.43);
+    }
+    for (const dir of [-1, 1]) {
+      const brace = featureBar(tile, 0.98, 0.089, 0x854937, 0, 0, 0.47);
+      brace.rotation.z = dir * PI / 4;
+    }
+  } else {
+    for (const [x, y, radius, scale] of [[0, 0, 0.38, 0.86], [-0.26, 0.16, 0.21, 1], [0.25, -0.20, 0.17, 1], [0.30, 0.22, 0.095, 0.8]] as const) {
+      const lobe = featurePart(tile, new CircleGeometry(radius, 16), 0xa83c81, x, y, 0.37);
+      lobe.scale.y = scale;
+    }
+    const gloss = featurePart(tile, new CircleGeometry(0.13, 12), accent, -0.08, 0.13, 0.40);
+    gloss.scale.y = 0.45;
+    gloss.rotation.z = PI / 7;
+  }
+
+  if (kind === "box" || kind === "lock" || hp > 1) {
+    for (let i = 0; i < Math.min(3, hp); i++) {
+      featurePart(tile, new CircleGeometry(0.047, 8), 0x251d35, -0.31 + i * 0.115, 0.30, 0.73);
+      featurePart(tile, new CircleGeometry(0.030, 8), 0xffe8ad, -0.31 + i * 0.115, 0.30, 0.735);
+    }
+  }
+  boardGroup.add(tile);
+  return tile;
+}
+
+function makeDropMesh(): Group {
+  const token = new Group();
+  featurePart(token, new CircleGeometry(0.32, 24), 0xffe789, 0, 0, 0.639);
+  featurePart(token, new CircleGeometry(0.26, 24), 0x384162, 0, 0, 0.66);
+  const arrow = new Shape();
+  arrow.moveTo(-0.18, 0);
+  arrow.lineTo(-0.075, 0);
+  arrow.lineTo(-0.075, 0.17);
+  arrow.lineTo(0.075, 0.17);
+  arrow.lineTo(0.075, 0);
+  arrow.lineTo(0.18, 0);
+  arrow.lineTo(0, -0.17);
+  arrow.closePath();
+  featurePart(token, new ExtrudeGeometry(arrow, { depth: 0.012, bevelEnabled: false }), 0xfff6db, 0, 0, 0.672);
+  boardGroup.add(token);
+  return token;
+}
+
 // -- particles and motes ------------------------------------------------------------------
 const P_CAP = 2048;
 const dotTex = dotTexture();
@@ -443,6 +540,8 @@ function spawnBurst(x: number, y: number, z: number, colorHex: number, count: nu
 // -- state, timers and tweens (fixed steps) ---------------------------------------------------
 let entities: Entity[] = [];
 let byCell: Record<string, Entity> = {};
+const obstacleTiles = new Map<string, Group>();
+let flashes: { mesh: Mesh<MeshBasicMaterial>; t0: number; ms: number }[] = [];
 let anims: Anim[] = [];
 let timers: { at: number; fn: () => void }[] = [];
 let clockMs = 0; // fixed-step time (tick)
@@ -451,11 +550,71 @@ let shake = 0;
 let focusCell: { r: number; c: number } | null = null;
 let hoverGroup: { r: number; c: number }[] = [];
 let hoverInvalid = false;
+let hoverForges = false;
 let hintCell: { r: number; c: number } | null = null;
 let lastState: State | null = null;
 
 export function cellPos(r: number, c: number): { x: number; y: number } {
   return { x: (c - (cols - 1) / 2) * SPACING, y: BASE_Y + (rows - 1 - r) * SPACING };
+}
+
+function removeFeature(tile: Group | Mesh): void {
+  boardGroup.remove(tile);
+  disposeTree(tile);
+}
+
+function resetFeatures(): void {
+  for (const tile of obstacleTiles.values()) removeFeature(tile);
+  obstacleTiles.clear();
+  for (const flash of flashes) removeFeature(flash.mesh);
+  flashes = [];
+}
+
+function setObstacle(r: number, c: number, kind: ObstacleKind, hp: number): Group | undefined {
+  const id = r + ":" + c;
+  const previous = obstacleTiles.get(id);
+  if (previous) removeFeature(previous);
+  obstacleTiles.delete(id);
+  if (!hp) return undefined;
+  const tile = obstacleMesh(kind, hp, r, c);
+  obstacleTiles.set(id, tile);
+  return tile;
+}
+
+function fusionFlash(cells: { r: number; c: number }[]): void {
+  const lines = new Map<number, number[]>();
+  for (const cell of cells) {
+    const cols = lines.get(cell.r) ?? [];
+    cols.push(cell.c);
+    lines.set(cell.r, cols);
+  }
+  for (const [row, cols] of lines) {
+    cols.sort((a, b) => a - b);
+    let start = cols[0]!;
+    let end = start;
+    function glow(): void {
+      const p = cellPos(row, (start + end) / 2);
+      const material = new MeshBasicMaterial({ color: new Color(1.8, 1.28, 0.52), transparent: true, opacity: 0.62, depthWrite: false });
+      const mesh = new Mesh(new PlaneGeometry((end - start + 1) * SPACING - 0.05, SPACING - 0.05), material);
+      mesh.position.set(p.x, p.y, 0.85);
+      boardGroup.add(mesh);
+      flashes.push({ mesh, t0: clockMs, ms: BLAST_MS });
+    }
+    for (const c of cols.slice(1)) {
+      if (c > end + 1) { glow(); start = c; }
+      end = c;
+    }
+    glow();
+  }
+}
+
+function clearBoardActors(): void {
+  for (const e of entities) {
+    if (e.specialMesh) removeFeature(e.specialMesh);
+    if (e.dropMesh) removeFeature(e.dropMesh);
+  }
+  resetFeatures();
+  entities = []; byCell = {}; anims = []; timers = [];
 }
 
 /** Loads a whole state (authoritative; ends every animation). */
@@ -465,14 +624,16 @@ export function syncToState(state: State): void {
   const resized = nr !== rows || nc !== cols;
   rows = nr; cols = nc;
   if (resized || cubeMeshes.length !== colors.length || meshCap < rows * cols * 2) rebuildBoardMeshes();
-  for (const e of entities) if (e.specialMesh) { boardGroup.remove(e.specialMesh); disposeTree(e.specialMesh); }
-  entities = []; byCell = {}; anims = []; timers = [];
+  clearBoardActors();
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const obstacle = state.obstacles?.[r]?.[c];
+    if (obstacle) setObstacle(r, c, obstacle.kind, obstacle.hp);
     const cell = state.grid[r]![c];
     if (!cell) continue;
     const p = cellPos(r, c);
     const e: Entity = { key: r + ":" + c, color: cell.c, special: cell.s, r, c, tx: p.x, ty: p.y, tz: 0, tscale: 1 };
     if (cell.s !== 0) e.specialMesh = makeSpecialMesh(cell.s, cell.c, p.x, p.y);
+    if (cell.drop) e.dropMesh = makeDropMesh();
     entities.push(e);
     byCell[e.key] = e;
   }
@@ -485,8 +646,8 @@ export function syncToState(state: State): void {
 function tween(e: Entity, to: Record<string, number>, ms: number): void {
   anims.push({ e, from: { tx: e.tx, ty: e.ty, tscale: e.tscale }, to, t0: clockMs, ms });
 }
-function tweenObj(obj: Vector3, to: { x: number; y: number }, ms: number): void {
-  anims.push({ obj, from: { x: obj.x, y: obj.y, z: obj.z }, to: { x: to.x, y: to.y, z: obj.z }, t0: clockMs, ms });
+function tweenObj(obj: Vector3, to: { x: number; y: number; z?: number }, ms: number): void {
+  anims.push({ obj, from: { x: obj.x, y: obj.y, z: obj.z }, to: { x: to.x, y: to.y, z: to.z ?? obj.z }, t0: clockMs, ms });
 }
 
 /** The rules' events of one move as animation; returns its length in ms (js/render.js playEvents). */
@@ -494,7 +655,55 @@ export function playEvents(events: RulesEvent[], next: State): number {
   if (reducedMotion) { syncToState(next); return 0; }
   let t = 0;
   const later = (ms: number, fn: () => void): void => { timers.push({ at: clockMs + ms, fn }); };
+  const advanced = Boolean(next.cfg.boardSetup || next.cfg.fusion || next.cfg.bombBlastBonus);
+  const animatedClears = new Set<string>();
+  const departing = new Set<Entity>();
+  const hitTiles = events.filter(ev => ev.type === "obstacle-hit");
+  const falling = events.find(ev => ev.type === "fall")?.moves ?? [];
+  for (const ev of events) {
+    if (ev.type !== "drop") continue;
+    const inPlace = byCell[ev.r + ":" + ev.c];
+    if (inPlace?.dropMesh) departing.add(inPlace);
+    for (const mv of falling) {
+      if (mv.toR !== ev.r || mv.toC !== ev.c) continue;
+      const arriving = byCell[mv.fromR + ":" + mv.fromC];
+      if (arriving?.dropMesh) departing.add(arriving);
+    }
+  }
+
+  function animateDeparture(): void {
+    if (!departing.size) return;
+    const ready = Array.from(departing);
+    departing.clear();
+    later(t, () => {
+      for (const e of ready) {
+        const p = cellPos(e.r, e.c);
+        spawnBurst(p.x, p.y - 0.3, 0.6, 0xffe992, 18);
+        tween(e, { ty: p.y - 0.70, tscale: 0.001 }, POP_MS);
+        if (byCell[e.key] === e) delete byCell[e.key];
+      }
+    });
+    t += POP_MS * 0.58;
+  }
+
+  function animateBlast(cells: { r: number; c: number }[], at: number): void {
+    for (const cl of cells) {
+      const id = cl.r + ":" + cl.c;
+      const e = byCell[id];
+      if (advanced) {
+        if (!e || e.dropMesh || obstacleTiles.has(id) || animatedClears.has(id)) continue;
+        animatedClears.add(id);
+      }
+      later(at, () => {
+        const p = e ? { x: e.tx, y: e.ty } : cellPos(cl.r, cl.c);
+        spawnBurst(p.x, p.y, 0.4, e ? colors[e.color] ?? 0xffe9a8 : 0xffe9a8, 8);
+        if (e) tween(e, { tscale: 0.01 }, BLAST_MS);
+      });
+    }
+  }
+
   let blastN = 0;
+  let drewHits = false;
   for (const ev of events) {
     if (ev.type === "pop") {
       const cells = ev.cells ?? [];
@@ -515,17 +724,46 @@ export function playEvents(events: RulesEvent[], next: State): number {
       t += 60;
     } else if (ev.type === "blast") {
       const at = t + blastN * 90;
-      for (const cl of ev.cells ?? []) {
-        const e = byCell[cl.r + ":" + cl.c];
-        later(at, () => {
-          const p = e ? { x: e.tx, y: e.ty } : cellPos(cl.r, cl.c);
-          spawnBurst(p.x, p.y, 0.4, e ? colors[e.color] ?? 0xffe9a8 : 0xffe9a8, 8);
-          if (e) tween(e, { tscale: 0.01 }, BLAST_MS);
-        });
-      }
+      animateBlast(ev.cells ?? [], at);
       blastN++;
       shake = Math.min(shake + 0.12, 0.3);
       t += BLAST_MS * 0.7;
+    } else if (ev.type === "fusion") {
+      const cells = ev.cells ?? [];
+      later(t, () => fusionFlash(cells));
+      animateBlast(cells, t);
+      shake = Math.max(shake, 0.28);
+      t += BLAST_MS;
+    } else if (ev.type === "obstacle-hit" && !drewHits) {
+      drewHits = true;
+      later(t, () => {
+        for (const hit of hitTiles) {
+          const { r, c, hp, kind } = hit;
+          if (r == null || c == null || hp == null || kind == null) continue;
+          const p = cellPos(r, c);
+          const tile = obstacleTiles.get(r + ":" + c);
+          spawnBurst(p.x, p.y, 0.74, obstacleColor[kind], hp ? 10 : 20);
+          if (tile) {
+            tile.scale.setScalar(1.1);
+            const size = hp ? 1 : 0.001;
+            tweenObj(tile.scale, { x: size, y: size, z: size }, POP_MS * 0.67);
+          }
+          timers.push({ at: clockMs + POP_MS * 0.7, fn: () => setObstacle(r, c, kind, hp) });
+        }
+      });
+      t += POP_MS * 0.75;
+    } else if (ev.type === "spill-grow") {
+      later(t, () => {
+        const { r, c } = ev;
+        if (r == null || c == null) return;
+        const p = cellPos(r, c);
+        const tile = setObstacle(r, c, "spill", 1);
+        if (!tile) return;
+        tile.scale.setScalar(0.18);
+        tweenObj(tile.scale, { x: 1, y: 1, z: 1 }, FALL_MS * 0.7);
+        spawnBurst(p.x, p.y, 0.52, obstacleColor.spill, 9);
+      });
+      t += FALL_MS * 0.7;
     } else if (ev.type === "fall") {
       later(t, () => {
         for (const mv of ev.moves ?? []) {
@@ -541,6 +779,7 @@ export function playEvents(events: RulesEvent[], next: State): number {
       });
       t += FALL_MS;
     } else if (ev.type === "refill") {
+      animateDeparture();
       later(t, () => {
         for (const cl of ev.cells ?? []) {
           const p = cellPos(cl.r, cl.c);
@@ -564,13 +803,14 @@ export function playEvents(events: RulesEvent[], next: State): number {
       t += 200;
     }
   }
+  animateDeparture();
   later(t + 30, () => syncToState(next)); // the authoritative landing
   return t + 30;
 }
 
 // -- selection and focus -------------------------------------------------------------------
 export function setFocusCell(r: number | null, c = 0): void { focusCell = r == null ? null : { r, c }; updateMarkers(); }
-export function setHoverGroup(cells: { r: number; c: number }[], invalid = false): void { hoverGroup = cells; hoverInvalid = invalid; updateMarkers(); }
+export function setHoverGroup(cells: { r: number; c: number }[], invalid = false, forges = false): void { hoverGroup = cells; hoverInvalid = invalid; hoverForges = forges; updateMarkers(); }
 export function setHintCell(r: number | null, c = 0): void { hintCell = r == null ? null : { r, c }; updateMarkers(); }
 function updateMarkers(): void {
   let mi = 0;
@@ -582,7 +822,7 @@ function updateMarkers(): void {
     m.material.color.set(color);
     m.material.opacity = opacity;
   };
-  for (const cl of hoverGroup) { const p = cellPos(cl.r, cl.c); use(p.x, p.y, hoverInvalid ? 0xd84f45 : 0xffffff, 0.85); }
+  for (const cl of hoverGroup) { const p = cellPos(cl.r, cl.c); use(p.x, p.y, hoverInvalid ? 0xd84f45 : hoverForges ? 0x35d8ff : 0xffffff, 0.85); }
   if (hintCell) { const p = cellPos(hintCell.r, hintCell.c); use(p.x, p.y, 0xffd76a, 1); }
   for (let i = mi; i < markers.length; i++) markers[i]!.visible = false;
   if (focusCell && rows) {
@@ -746,8 +986,7 @@ export function setReducedMotion(on: boolean): void {
 /** Leaves the round: nothing on the wall. */
 export function clear(): void {
   lastState = null;
-  for (const e of entities) if (e.specialMesh) { boardGroup.remove(e.specialMesh); disposeTree(e.specialMesh); }
-  entities = []; byCell = {}; anims = []; timers = [];
+  clearBoardActors();
   for (const m of cubeMeshes) m.count = 0;
   for (const m of charmMeshes) m.count = 0;
   focusCell = null; hoverGroup = []; hintCell = null;
@@ -775,11 +1014,21 @@ export function tick(dtMs: number): void {
       if (a.to.ty !== undefined) a.e.ty = a.from.ty! + (a.to.ty - a.from.ty!) * k;
       if (a.to.tscale !== undefined) a.e.tscale = a.from.tscale! + (a.to.tscale - a.from.tscale!) * k;
     } else if (a.obj) {
-      a.obj.set(a.from.x! + (a.to.x! - a.from.x!) * k, a.from.y! + (a.to.y! - a.from.y!) * k, a.from.z!);
+      a.obj.set(
+        a.from.x! + (a.to.x! - a.from.x!) * k,
+        a.from.y! + (a.to.y! - a.from.y!) * k,
+        a.from.z! + (a.to.z! - a.from.z!) * k,
+      );
     }
     if (t < 1) keep.push(a);
   }
   anims = keep;
+  flashes = flashes.filter(({ mesh, t0, ms }) => {
+    const age = (clockMs - t0) / ms;
+    if (age >= 1) { removeFeature(mesh); return false; }
+    mesh.material.opacity = 0.62 * (1 - age);
+    return true;
+  });
   if (look && look.animated && !reducedMotion) ambientT += dtMs / 1000;
   if (shake > 0.001) shake *= Math.pow(0.88, dtMs / 16.67);
 }
@@ -809,11 +1058,16 @@ export function update(dtIn: number): void {
   }
   // Specials follow their entities (an idle bob and a flickering fuse on animated looks).
   for (const e of entities) {
-    if (!e.specialMesh) continue;
-    const u = e.specialMesh.userData as { spark: Mesh | null; phase: number };
-    const bob = ambientOn ? Math.sin(ambientT * 2.2 + u.phase) * 0.035 : 0;
-    e.specialMesh.position.set(e.tx, e.ty + bob, e.tz);
-    if (u.spark) u.spark.scale.setScalar(ambientOn ? 0.75 + 0.25 * Math.sin(ambientT * 17 + u.phase) * Math.sin(ambientT * 7.3) : 1);
+    if (e.dropMesh) {
+      e.dropMesh.position.set(e.tx, e.ty, e.tz);
+      e.dropMesh.scale.setScalar(Math.max(0.001, e.tscale));
+    }
+    if (e.specialMesh) {
+      const u = e.specialMesh.userData as { spark: Mesh | null; phase: number };
+      const bob = ambientOn ? Math.sin(ambientT * 2.2 + u.phase) * 0.035 : 0;
+      e.specialMesh.position.set(e.tx, e.ty + bob, e.tz);
+      if (u.spark) u.spark.scale.setScalar(ambientOn ? 0.75 + 0.25 * Math.sin(ambientT * 17 + u.phase) * Math.sin(ambientT * 7.3) : 1);
+    }
   }
   if (motes.visible && ambientOn) updateMotes(ambientT);
   // Warm light shimmer: a slow, tiny breathing of the key light.

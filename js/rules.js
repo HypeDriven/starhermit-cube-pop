@@ -22,7 +22,8 @@
   var S_NONE = 0, S_ROCKET_H = 1, S_ROCKET_V = 2, S_BOMB = 3;
 
   var POP_PT = 10;          // per cube cleared, by group or blast
-  var GROUP_PT = 15;        // per cube beyond the minimum group size
+  var GROUP_PT = 15;        // first cube beyond the minimum group size; each further cube adds GROUP_STEP more
+  var GROUP_STEP = 5;
   var ROCKET_PT = 150;      // creating a rocket
   var BOMB_PT = 400;        // creating a bomb
   var CHAIN_PT = 75;        // per extra special fired in one move
@@ -34,6 +35,7 @@
     GOALS: 'goals-complete',
     MOVES: 'move-limit',
     TIME: 'time-up',
+    BLOCKED: 'board-blocked',
     RESIGN: 'resigned'
   };
 
@@ -43,6 +45,7 @@
     BAD_SHAPE: 'malformed-command',
     BAD_LOC: 'bad-location',
     EMPTY: 'empty-cell',
+    BLOCKED: 'blocked-cell',
     TOO_SMALL: 'group-too-small'
   };
 
@@ -86,24 +89,36 @@
 
   function key(r, c) { return r + ':' + c; }
 
+  function neighbors(r, c) {
+    return [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]];
+  }
+
+  function obstacleAt(s, r, c) {
+    return s.obstacles && s.obstacles[r] ? s.obstacles[r][c] : null;
+  }
+
+  function matchable(s, r, c, cell) {
+    return cell && cell.s === S_NONE && !cell.drop && !obstacleAt(s, r, c);
+  }
+
   // Flood fill: 4-way connected cells of the same color. Specials never
   // join groups — they are fired by tapping them directly.
   function groupAt(state, r, c) {
     if (!inBounds(state, r, c)) return [];
     var cell = cellAt(state, r, c);
-    if (!cell || cell.s !== S_NONE) return [];
+    if (!matchable(state, r, c, cell)) return [];
     var color = cell.c;
     var seen = {}, out = [], stack = [[r, c]];
     seen[key(r, c)] = true;
     while (stack.length) {
       var p = stack.pop(), pr = p[0], pc = p[1];
       out.push({ r: pr, c: pc });
-      var nb = [[pr - 1, pc], [pr + 1, pc], [pr, pc - 1], [pr, pc + 1]];
+      var nb = neighbors(pr, pc);
       for (var i = 0; i < nb.length; i++) {
         var nr = nb[i][0], nc = nb[i][1], k = key(nr, nc);
         if (seen[k] || !inBounds(state, nr, nc)) continue;
         var n = cellAt(state, nr, nc);
-        if (n && n.s === S_NONE && n.c === color) {
+        if (matchable(state, nr, nc, n) && n.c === color) {
           seen[k] = true;
           stack.push([nr, nc]);
         }
@@ -150,8 +165,66 @@
       state.grid.push(row);
     }
     state.rngState = rng.state;
+    if (cfg.objectives) {
+      state.objectives = {};
+      Object.keys(cfg.objectives).forEach(function (kind) { state.objectives[kind] = 0; });
+    }
+    if (cfg.bombBlastBonus) state.score.bombBonus = 0;
+    if (cfg.boardSetup) setupBoard(state, cfg.boardSetup);
     guaranteeMove(state); // a fresh board must offer at least one action
+    if (cfg.boardSetup && !hasLegalAction(state)) {
+      state.terminal = { reason: TERMINAL.BLOCKED, won: false };
+    }
     return state;
+  }
+
+  function setupBoard(s, setup) {
+    function check(p) {
+      if (!inBounds(s, p.r, p.c)) throw new RangeError('Board setup cell is outside the wall');
+    }
+    var occupied = {};
+    function reserve(p) {
+      check(p);
+      var id = key(p.r, p.c);
+      if (occupied[id]) throw new Error('Conflicting board setup placements at ' + id);
+      occupied[id] = true;
+    }
+    (setup.cells || []).forEach(function (p) {
+      check(p);
+      if (!Number.isInteger(p.color) || p.color < 0 || p.color >= s.cfg.colors) {
+        throw new RangeError('Board setup color is outside the palette');
+      }
+      s.grid[p.r][p.c].c = p.color;
+    });
+    (setup.gaps || []).forEach(function (p) {
+      reserve(p);
+      s.grid[p.r][p.c] = null;
+    });
+    (setup.drops || []).forEach(function (p) {
+      reserve(p);
+      s.grid[p.r][p.c].drop = true;
+    });
+    (setup.specials || []).forEach(function (p) {
+      reserve(p);
+      if (p.s !== S_ROCKET_H && p.s !== S_ROCKET_V && p.s !== S_BOMB) {
+        throw new RangeError('Unknown starting special');
+      }
+      s.grid[p.r][p.c].s = p.s;
+    });
+    if (setup.obstacles && setup.obstacles.length) {
+      s.obstacles = s.grid.map(function (row) {
+        return row.map(function () { return null; });
+      });
+      setup.obstacles.forEach(function (p) {
+        reserve(p);
+        var kinds = ['cover', 'lock', 'box', 'spill'];
+        if (kinds.indexOf(p.kind) === -1) throw new RangeError('Unknown obstacle');
+        var hp = p.hp == null ? (p.kind === 'lock' || p.kind === 'box' ? 2 : 1) : p.hp;
+        if (!Number.isInteger(hp) || hp < 1) throw new RangeError('Obstacle health must be positive');
+        s.obstacles[p.r][p.c] = { kind: p.kind, hp: hp };
+        if (p.kind === 'box' || p.kind === 'spill') s.grid[p.r][p.c] = null;
+      });
+    }
   }
 
   // ---------- legality ----------
@@ -160,6 +233,7 @@
     if (state.terminal) return INVALID.ENDED;
     if (!inBounds(state, r, c)) return INVALID.BAD_LOC;
     var cell = cellAt(state, r, c);
+    if (obstacleAt(state, r, c) || (cell && cell.drop)) return INVALID.BLOCKED;
     if (!cell) return INVALID.EMPTY;
     if (cell.s !== S_NONE) return null; // firing a special is always legal
     var min = state.cfg.minGroup || 2;
@@ -176,7 +250,7 @@
     for (var r = 0; r < rows; r++) {
       for (var c = 0; c < cols; c++) {
         var cell = cellAt(state, r, c);
-        if (!cell) continue;
+        if (!cell || cell.drop || obstacleAt(state, r, c)) continue;
         if (cell.s !== S_NONE) {
           out.push({ r: r, c: c, kind: 'fire', special: cell.s, size: 1 });
         } else if (!counted[key(r, c)]) {
@@ -197,7 +271,7 @@
     for (var r = 0; r < rows; r++)
       for (var c = 0; c < cols; c++) {
         var cell = cellAt(state, r, c);
-        if (!cell) continue;
+        if (!cell || cell.drop || obstacleAt(state, r, c)) continue;
         if (cell.s !== S_NONE) return true;
         if (groupAt(state, r, c).length >= (state.cfg.minGroup || 2)) return true;
       }
@@ -225,8 +299,21 @@
     if (s.cfg.goals[color] != null) s.goals[color] = (s.goals[color] || 0) + 1;
   }
 
+  function countObjective(s, kind) {
+    if (s.cfg.objectives && s.cfg.objectives[kind] != null) s.objectives[kind]++;
+  }
+
   function goalsComplete(s) {
+    if (s.cfg.scoreOnly) return false;
     for (var g in s.cfg.goals) if ((s.goals[g] || 0) < s.cfg.goals[g]) return false;
+    if (s.cfg.objectives) {
+      for (var kind in s.cfg.objectives) {
+        if ((s.objectives[kind] || 0) < s.cfg.objectives[kind]) return false;
+      }
+      if (s.cfg.objectives.spill != null && s.obstacles && s.obstacles.some(function (row) {
+        return row.some(function (obstacle) { return obstacle && obstacle.kind === 'spill'; });
+      })) return false;
+    }
     return true;
   }
 
@@ -276,16 +363,22 @@
     var cleared = {}; // key -> {r,c,color}
     var fired = {};   // specials already detonated this move
     var chain = 0;
+    var boardSetup = Boolean(cfg.boardSetup);
+    var advancedBlast = boardSetup || cfg.fusion || cfg.bombBlastBonus;
+    var directHits = {};
 
     var cell = cellAt(s, cmd.r, cmd.c);
 
     if (cell.s !== S_NONE) {
-      // Tapped a special: it fires. Its own cube counts toward goals.
-      fired[key(cmd.r, cmd.c)] = true;
-      detonate(s, cmd.r, cmd.c, cell.s, cleared, fired, function () { chain++; });
-      countGoal(s, cell.c);
-      s.score.cubes++;
-      s.score.popPoints += POP_PT;
+      if (advancedBlast) {
+        chain = detonateAdvanced(s, cmd.r, cmd.c, cleared, directHits);
+      } else {
+        fired[key(cmd.r, cmd.c)] = true;
+        detonate(s, cmd.r, cmd.c, cell.s, cleared, fired, function () { chain++; });
+        countGoal(s, cell.c);
+        s.score.cubes++;
+        s.score.popPoints += POP_PT;
+      }
       s.events.push({ type: 'fire', special: cell.s, r: cmd.r, c: cmd.c, color: cell.c });
     } else {
       // Tapped a group.
@@ -313,10 +406,12 @@
       s.score.cubes += popped;
       s.score.bestGroup = Math.max(s.score.bestGroup, n);
       s.score.popPoints += popped * POP_PT;
-      s.score.groupBonus += Math.max(0, n - (cfg.minGroup || 2)) * GROUP_PT;
+      var extra = Math.max(0, n - (cfg.minGroup || 2));
+      s.score.groupBonus += extra * GROUP_PT + GROUP_STEP * extra * (extra - 1) / 2;
       if (makeS !== S_NONE) {
         s.grid[cmd.r][cmd.c] = { c: cell.c, s: makeS };
         s.score.specialsMade++;
+        if (makeS !== S_BOMB) countObjective(s, 'rocket');
         s.score.specialBonus += makeS === S_BOMB ? BOMB_PT : ROCKET_PT;
         s.events.push({ type: 'special-create', special: makeS, r: cmd.r, c: cmd.c, color: cell.c, size: n });
       }
@@ -329,6 +424,8 @@
       s.events.push({ type: 'chain', count: chain + 1 });
     }
 
+    var spillHit = s.obstacles && damageObstacles(s, cleared, directHits);
+
     // Remove cleared cubes.
     var clearedList = [];
     for (var k in cleared) clearedList.push(cleared[k]);
@@ -337,12 +434,13 @@
       if (s.grid[p.r]) s.grid[p.r][p.c] = null;
     }
     if (cell.s !== S_NONE) s.grid[cmd.r][cmd.c] = null; // the fired special consumed itself
+    if (boardSetup) settleBoard(s, rng, spillHit);
 
     // Gravity: compact each column downward (row index grows downward,
     // row 0 is the top), then refill the gaps from above.
     var falls = [], refills = [];
     var rows = gridRows(s), cols = gridCols(s);
-    for (var c = 0; c < cols; c++) {
+    for (var c = 0; !boardSetup && c < cols; c++) {
       var write = rows - 1;
       for (var r = rows - 1; r >= 0; r--) {
         if (s.grid[r][c]) {
@@ -410,11 +508,208 @@
     // one exists. This proves the absence of soft locks.
     if (!s.terminal && !hasLegalAction(s)) {
       guaranteeMove(s);
-      s.events.push({ type: 'shuffle' });
+      if (boardSetup && !hasLegalAction(s)) {
+        s.terminal = { reason: TERMINAL.BLOCKED, won: false };
+        s.events.push({ type: 'lose', reason: TERMINAL.BLOCKED });
+      } else {
+        s.events.push({ type: 'shuffle' });
+      }
     }
 
     if (s.terminal) finalizeScore(s);
     return { ok: true, state: s, events: s.events };
+  }
+
+  function fuseCells(s, a, b) {
+    var rocket = a.s === S_BOMB ? b : a;
+    var cells = blastCells(s, a.r, a.c, a.s).concat(blastCells(s, b.r, b.c, b.s));
+    for (var d = -1; d <= 1; d += 2) {
+      var rr = rocket.r + (rocket.s === S_ROCKET_H ? d : 0);
+      var cc = rocket.c + (rocket.s === S_ROCKET_V ? d : 0);
+      if (inBounds(s, rr, cc)) cells = cells.concat(blastCells(s, rr, cc, rocket.s));
+    }
+    var seen = {};
+    return cells.filter(function (p) {
+      var id = key(p.r, p.c);
+      if (seen[id]) return false;
+      seen[id] = true;
+      return true;
+    });
+  }
+
+  function detonateAdvanced(s, r, c, cleared, directHits) {
+    var scheduled = {}, queue = [], count = 0;
+
+    function add(p, special) {
+      scheduled[key(p.r, p.c)] = true;
+      queue.push({ r: p.r, c: p.c, s: special });
+    }
+    function clear(p) {
+      var id = key(p.r, p.c);
+      if (cleared[id]) return;
+      var target = cellAt(s, p.r, p.c);
+      cleared[id] = { r: p.r, c: p.c, color: target.c };
+      countGoal(s, target.c);
+      s.score.cubes++;
+      s.score.popPoints += POP_PT;
+    }
+    function fire(p, cells) {
+      clear(p);
+      count++;
+      if (p.s === S_BOMB && s.cfg.bombBlastBonus) s.score.bombBonus += s.cfg.bombBlastBonus;
+      s.events.push({ type: 'blast', special: p.s, r: p.r, c: p.c, cells: cells });
+    }
+
+    add({ r: r, c: c }, cellAt(s, r, c).s);
+    for (var n = 0; n < queue.length; n++) {
+      var p = queue[n];
+      var cells = blastCells(s, p.r, p.c, p.s);
+      fire(p, cells);
+      if (s.cfg.fusion) {
+        for (var j = 0; j < cells.length; j++) {
+          var q = cells[j], target = cellAt(s, q.r, q.c), id = key(q.r, q.c);
+          if (!target || target.s === S_NONE || scheduled[id] || obstacleAt(s, q.r, q.c)) continue;
+          if ((p.s === S_BOMB) === (target.s === S_BOMB)) continue;
+          var partner = { r: q.r, c: q.c, s: target.s };
+          scheduled[id] = true;
+          fire(partner, blastCells(s, q.r, q.c, partner.s));
+          cells = fuseCells(s, p, partner);
+          s.events.push({ type: 'fusion', r: p.r, c: p.c, otherR: q.r, otherC: q.c, cells: cells });
+          break;
+        }
+      }
+      cells.forEach(function (hit) {
+        var id = key(hit.r, hit.c);
+        if (obstacleAt(s, hit.r, hit.c)) {
+          directHits[id] = true;
+          return;
+        }
+        var target = cellAt(s, hit.r, hit.c);
+        if (!target || target.drop || cleared[id]) return;
+        if (target.s === S_NONE) clear(hit);
+        else if (!scheduled[id]) add(hit, target.s);
+      });
+    }
+    return count - 1;
+  }
+
+  function damageObstacles(s, cleared, directHits) {
+    var adjacent = {}, spillHit = false;
+    Object.keys(cleared).forEach(function (id) {
+      var p = cleared[id];
+      neighbors(p.r, p.c).forEach(function (nb) { adjacent[key(nb[0], nb[1])] = true; });
+    });
+    s.obstacles.forEach(function (row, r) {
+      row.forEach(function (obstacle, c) {
+        if (!obstacle) return;
+        var id = key(r, c);
+        if (!adjacent[id] && (obstacle.kind === 'lock' || !directHits[id])) return;
+        if (obstacle.kind === 'spill') spillHit = true;
+        obstacle.hp--;
+        s.events.push({ type: 'obstacle-hit', r: r, c: c, kind: obstacle.kind, hp: obstacle.hp });
+        if (obstacle.hp === 0) {
+          row[c] = null;
+          countObjective(s, obstacle.kind);
+        }
+      });
+    });
+    return spillHit;
+  }
+
+  function growSpill(s) {
+    if (!s.obstacles) return;
+    for (var r = 0; r < gridRows(s); r++) {
+      for (var c = 0; c < gridCols(s); c++) {
+        var obstacle = obstacleAt(s, r, c);
+        if (!obstacle || obstacle.kind !== 'spill') continue;
+        var nb = neighbors(r, c);
+        for (var i = 0; i < nb.length; i++) {
+          var nr = nb[i][0], nc = nb[i][1];
+          if (!inBounds(s, nr, nc) || obstacleAt(s, nr, nc) || cellAt(s, nr, nc)) continue;
+          s.obstacles[nr][nc] = { kind: 'spill', hp: 1 };
+          s.events.push({ type: 'spill-grow', r: nr, c: nc, fromR: r, fromC: c });
+          return;
+        }
+      }
+    }
+  }
+
+  function settleBoard(s, rng, spillHit) {
+    var rows = gridRows(s), cols = gridCols(s), falls = [], refills = [];
+    for (var c = 0; c < cols; c++) {
+      var write = rows - 1;
+      for (var r = rows - 1; r >= 0; r--) {
+        if (obstacleAt(s, r, c)) {
+          write = r - 1;
+          continue;
+        }
+        var cell = s.grid[r][c];
+        if (!cell) continue;
+        if (write !== r) {
+          s.grid[write][c] = cell;
+          s.grid[r][c] = null;
+          falls.push({ fromR: r, fromC: c, toR: write, toC: c });
+        }
+        if (cell.drop && write === rows - 1) {
+          s.grid[write][c] = null;
+          countObjective(s, 'drop');
+          s.events.push({ type: 'drop', r: write, c: c });
+        } else {
+          write--;
+        }
+      }
+    }
+    if (falls.length) s.events.push({ type: 'fall', moves: falls });
+    if (!spillHit) growSpill(s);
+    for (var cc = 0; cc < cols; cc++) {
+      for (var rr = rows - 1; rr >= 0; rr--) {
+        if (s.grid[rr][cc] || obstacleAt(s, rr, cc)) continue;
+        var color = rng.int(s.cfg.colors);
+        s.grid[rr][cc] = { c: color, s: S_NONE };
+        refills.push({ r: rr, c: cc, color: color });
+      }
+    }
+    if (refills.length) s.events.push({ type: 'refill', cells: refills });
+  }
+
+  function rescueBoard(s) {
+    var rng = RNG.create(s.rngState), sites = [];
+    for (var r = 0; r < gridRows(s); r++) {
+      for (var c = 0; c < gridCols(s); c++) {
+        if (matchable(s, r, c, cellAt(s, r, c))) sites.push({ r: r, c: c });
+      }
+    }
+    var colors = sites.map(function (p) { return s.grid[p.r][p.c].c; });
+    for (var tries = 0; tries < 32 && sites.length > 1 && !hasLegalAction(s); tries++) {
+      rng.shuffle(colors);
+      sites.forEach(function (p, i) { s.grid[p.r][p.c].c = colors[i]; });
+    }
+    if (!hasLegalAction(s) && sites.length) {
+      var min = s.cfg.minGroup || 2;
+      for (var i = 0; i < sites.length; i++) {
+        var candidate = sites[i];
+        var wanted = [candidate], visited = {};
+        visited[key(candidate.r, candidate.c)] = true;
+        for (var j = 0; j < wanted.length && wanted.length < min; j++) {
+          neighbors(wanted[j].r, wanted[j].c).forEach(function (nb) {
+            var id = key(nb[0], nb[1]);
+            if (visited[id] || !matchable(s, nb[0], nb[1], cellAt(s, nb[0], nb[1]))) return;
+            visited[id] = true;
+            wanted.push({ r: nb[0], c: nb[1] });
+          });
+        }
+        if (wanted.length < min) continue;
+        var color = s.grid[candidate.r][candidate.c].c;
+        wanted.slice(0, min).forEach(function (p) { s.grid[p.r][p.c].c = color; });
+        break;
+      }
+      if (!hasLegalAction(s)) {
+        // A split wall can leave only isolated cubes. Give one a way to
+        // reopen the wall and retain every obstacle and marked drop.
+        s.grid[sites[0].r][sites[0].c].s = S_ROCKET_H;
+      }
+    }
+    s.rngState = rng.state;
   }
 
   // Fire one special; queue any specials caught in its blast (chains).
@@ -456,6 +751,10 @@
   // deterministic forced-pair fallback so the loop is provably bounded.
   function guaranteeMove(s) {
     if (hasLegalAction(s)) return;
+    if (s.cfg.boardSetup) {
+      rescueBoard(s);
+      return;
+    }
     var rng = RNG.create(s.rngState);
     var rows = gridRows(s), cols = gridCols(s);
     var attempts = 0;
@@ -480,20 +779,54 @@
   function finalizeScore(s) {
     var sc = s.score;
     sc.total = sc.popPoints + sc.groupBonus + sc.specialBonus + sc.chainBonus +
-      sc.moveBonus + sc.timeBonus + sc.waveBonus;
+      sc.moveBonus + sc.timeBonus + sc.waveBonus + (sc.bombBonus || 0);
   }
 
   function currentScore(s) {
     var sc = s.score;
     return sc.popPoints + sc.groupBonus + sc.specialBonus + sc.chainBonus +
-      sc.moveBonus + sc.timeBonus + sc.waveBonus;
+      sc.moveBonus + sc.timeBonus + sc.waveBonus + (sc.bombBonus || 0);
   }
 
   // ---------- hints (same legality surface as play) ----------
 
+  function objectiveHint(state, acts) {
+    var cfg = state.cfg;
+    if (!cfg.objectives) return null;
+    function needs(kind) {
+      return cfg.objectives[kind] != null && state.objectives[kind] < cfg.objectives[kind];
+    }
+    function helps(a) {
+      if (a.kind === 'pop' && needs('rocket')
+          && a.size >= (cfg.rocketAt || 99) && a.size < (cfg.bombAt || 99)) return true;
+      var sites = a.kind === 'pop' ? groupAt(state, a.r, a.c) : blastCells(state, a.r, a.c, a.special);
+      return sites.some(function (p) {
+        var obstacle = obstacleAt(state, p.r, p.c);
+        if (a.kind === 'fire' && obstacle && obstacle.kind !== 'lock'
+            && (needs(obstacle.kind) || obstacle.kind === 'spill' && cfg.objectives.spill != null)) return true;
+        if (obstacle) return false;
+        if (neighbors(p.r, p.c).some(function (n) {
+          var near = obstacleAt(state, n[0], n[1]);
+          return near && (needs(near.kind) || near.kind === 'spill' && cfg.objectives.spill != null);
+        })) return true;
+        if (needs('drop')) {
+          for (var r = p.r - 1; r >= 0 && !obstacleAt(state, r, p.c); r--) {
+            var cell = cellAt(state, r, p.c);
+            if (cell && cell.drop) return true;
+          }
+        }
+        return false;
+      });
+    }
+    var best = acts.find(helps);
+    return best ? { r: best.r, c: best.c, size: best.size, why: 'goal' } : null;
+  }
+
   function hint(state) {
     var acts = legalActions(state);
     if (!acts.length) return null;
+    var objective = objectiveHint(state, acts);
+    if (objective) return objective;
     var cfg = state.cfg;
     var i, a;
     // 1) a group that creates a bomb.

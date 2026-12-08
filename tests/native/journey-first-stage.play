@@ -75,32 +75,26 @@ frames 1
 key ArrowLeft 1
 frames 1
 key Enter 1
-frames 63
-key ArrowDown 1
-frames 1
+frames 67
 key ArrowRight 1
 frames 1
 key ArrowRight 1
 frames 1
-key ArrowRight 1
-frames 1
-key Enter 1
-frames 60
-key ArrowUp 1
-frames 1
-key ArrowLeft 1
-frames 1
-key ArrowLeft 1
-frames 1
-key Enter 1
-frames 63
 key ArrowRight 1
 frames 1
 key Enter 1
 frames 46
 key ArrowDown 1
 frames 1
-key ArrowDown 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key Enter 1
+frames 68
+key ArrowUp 1
 frames 1
 key ArrowRight 1
 frames 1
@@ -109,7 +103,11 @@ frames 1
 key ArrowRight 1
 frames 1
 key Enter 1
-frames 71
+frames 67
+key ArrowRight 1
+frames 1
+key Enter 1
+frames 59
 until 300 You win
 frames 20
 expect Total

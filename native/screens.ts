@@ -39,17 +39,18 @@ import { bindingLabel, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { TextureLoader, type Texture } from "starhermit:scene";
-import { Content, RNG, Rules, Sess, type DailyEntry } from "./classic.ts";
-import { SH, T, currentLocale } from "./i18n.ts";
+import { Contest, Content, RNG, Rules, Sess, type DailyEntry, type ObjectiveKind } from "./classic.ts";
+import { N, SH, T, currentLocale } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
   app, back, cellLabel, click, colorHex, colorLabel, copyInvite, copyReplay, countdownText, dailyCfg, doHint, doUndo, goHome,
   hasNext, highContrast, leaderboardLine, leaveRound, openPage, pauseRound, play, progress, replayTutorial, resetCamera, resetProgress,
   restartRound, resultReason, resultsMenu, resultsNext, resumeRound, resumeSnapshot, settings, show, signIn, startDaily, startJourney,
-  startLesson, startList, startScore, submitDailyScore, themeUnlocked, timeLeft, type Screen,
+  startContest, startLesson, startList, startScore, submitDailyScore, themeUnlocked, timeLeft, type Screen,
 } from "./main.ts";
 import { ink } from "./style.ts";
+import { episodeCount, episodeScene } from "./episodes.ts";
 
 // ------------------------------------------------------------------ layout
 interface Layout { lw: number; lh: number; sc: number; ox: number; oy: number; wide: boolean; phone: boolean; shortLand: boolean }
@@ -237,6 +238,7 @@ function titleScreen(L: Layout, top: number): void {
         const modes: [Screen, string][] = [
           ["journey", T("Journey")], ["daily", T("Daily Challenge")], ["practice", T("Practice")], ["challenge", T("Challenge")],
           ["score", T("Score Chase")], ["learn", T("Learn")], ["achievements", T("Achievements")], ["settings", T("Settings")], ["help", T("Help")],
+          ["contest", T("Bomb Weekend")],
         ];
         const g = 8;
         const cols = Math.max(1, Math.min(3, Math.floor((menuW + g) / (140 + g))));
@@ -313,15 +315,30 @@ function listScreen(screen: Screen, L: Layout, top: number): void {
   const p = progress();
   page(screen, L, top, screen === "help" ? 760 : 640, (w) => {
     switch (screen) {
-      case "journey":
+      case "journey": {
         heading("h2", T("Journey"), w, "journey-h");
-        para(T("Forty authored stages. Finish a stage to unlock the next; mastery stages test combined mechanics."), w, "muted");
-        cardGrid("journey-list", Content.JOURNEY.map((lvl, i) => ({
-          id: `stage-${i + 1}`, name: T(lvl.name), meta: cfgMeta(lvl), stars: p.stars[lvl.id] ?? 0, mastery: !!lvl.mastery,
-          locked: i > 0 && !p.completed[Content.JOURNEY[i - 1]!.id], intro: lvl.intro ? T(lvl.intro) : "",
-          act: () => { click(); startJourney(i); },
-        })), w);
+        const chapters = [{ id: "classic", name: N("Original Studio") }, ...Content.EPISODES];
+        flow("journey-chapters", chapters.map((chapter) => ({
+          id: `chapter-${chapter.id}`, text: T(chapter.name), style: chapter.id === app.journeyChapter ? ["btn", "btn-primary"] : ["btn"],
+          act: () => { click(); app.journeyChapter = chapter.id; },
+        })), w, "start");
+        const episode = Content.EPISODES.find((chapter) => chapter.id === app.journeyChapter);
+        if (episode) {
+          episodeScene(episode, p.completed, w, Math.min(118, w * 0.34));
+          para(T(episode.description), w, "muted");
+          para(T("{done} of {total} scene parts", { done: episodeCount(episode, p.completed), total: episode.levels.length }), w, "muted");
+        } else para(T("Forty authored stages. Finish a stage to unlock the next; mastery stages test combined mechanics."), w, "muted");
+        const levels = episode?.levels ?? Content.JOURNEY.slice(0, Content.CLASSIC_JOURNEY_COUNT);
+        cardGrid("journey-list", levels.map((lvl) => {
+          const i = Content.JOURNEY.indexOf(lvl);
+          return {
+            id: `stage-${i + 1}`, name: T(lvl.name), meta: cfgMeta(lvl), stars: p.stars[lvl.id] ?? 0, mastery: !!lvl.mastery,
+            locked: i > 0 && !p.completed[Content.JOURNEY[i - 1]!.id], intro: lvl.intro ? T(lvl.intro) : "",
+            act: () => { click(); startJourney(i); },
+          };
+        }), w);
         break;
+      }
       case "practice":
         heading("h2", T("Practice"), w, "practice-h");
         para(T("Unranked. Undo and hints allowed. No effect on ratings."), w, "muted");
@@ -347,6 +364,7 @@ function listScreen(screen: Screen, L: Layout, top: number): void {
         break;
       }
       case "daily": dailyScreen(w); break;
+      case "contest": contestScreen(w); break;
       case "score": scoreScreen(w); break;
       case "achievements": achievementsScreen(w); break;
       case "settings": settingsScreen(w); break;
@@ -382,6 +400,20 @@ function boardList(id: string, lines: string[], empty: string, w: number): void 
     if (!lines.length) para(empty, w - 30, "board-line");
     lines.forEach((l, i) => para(`${i + 1}. ${l}`, w - 30, "board-line", `${id}-${i}`));
   }, { spacing: 6, width: w, padding: { start: 24 } });
+}
+function contestScreen(w: number): void {
+  const now = platform.nowMs();
+  const contest = Contest.windowAt(now);
+  const date = new Date(contest.active ? contest.closes : contest.next).toISOString().slice(0, 10);
+  heading("h2", T("Bomb Weekend"), w, "contest-heading");
+  para(contest.active ? T("Ends {date} at 00:00 UTC", { date }) : T("Opens {date} at 00:00 UTC", { date }), w, "muted");
+  para(T("16 moves, 75 seconds, and 200 bonus points per bomb you set off."), w);
+  if (contest.active) flow("contest-play", [{
+    id: "btn-contest-play", text: T("Play contest wall"), style: ["btn", "btn-primary"], act: () => { click(); startContest(); },
+  }], w, "start");
+  heading("h3", T("Contest standings"), w);
+  boardList("contest-board", platform.contestStandings(contest.opens).map(entry =>
+    `${entry.displayName} — ${T("{n} points", { n: entry.score })}`), T("No contest scores yet."), w);
 }
 function scoreScreen(w: number): void {
   heading("h2", T("Score Chase — Endless Wall"), w, "score-h");
@@ -457,13 +489,13 @@ function settingsScreen(w: number): void {
 function helpScreen(w: number): void {
   heading("h2", T("How to play"), w, "help-h");
   const cards: [string, string][] = [
-    [T("Pop groups"), T("Tap a connected group of 2 or more matching cubes to pop them. Popped cubes count toward the goals on the left.")],
+    [T("Pop groups"), T("Tap a connected group of 2 or more matching cubes to pop them. Popped cubes count toward the goals.")],
     [T("Rockets"), T("A group of 5+ leaves a rocket on the tapped cube. Tap the rocket to clear its whole row or column. Taller groups make column rockets; wider groups make row rockets.")],
     [T("Bombs"), T("A group of 8+ leaves a bomb. Tap it to clear a 3×3 area around it.")],
     [T("Chains"), T("Blasts that touch other specials set them off too. Each extra special in one move earns a chain bonus.")],
     [T("Goals and limits"), T("Fill every color quota to win. Some stages limit your moves or time — unused moves and fast finishes earn bonus points.")],
     [T("No dead ends"), T("If no legal move remains, the wall reshuffles itself for free.")],
-    [T("Assists"), T("Where allowed: H shows a hint, U undoes your last pop. Challenges may disable them.")],
+    [T("Assists"), T("Where allowed: Hint shows a good pop and Undo takes back your last one. Challenges may disable them.")],
   ];
   const gap = 10;
   const cols = Math.max(1, Math.floor((w + gap) / (240 + gap)));
@@ -500,6 +532,10 @@ function helpScreen(w: number): void {
 
 // ------------------------------------------------------------------ the round
 function goalsRail(w: number, inline: boolean): void {
+  if (app.session?.kind === "contest") {
+    para(T("Bombs score 200 bonus points each."), w, "body");
+    return;
+  }
   const st = app.session!.state;
   const goals = (keys: string[]): void => {
     for (const g of keys) {
@@ -538,6 +574,22 @@ function goalsRail(w: number, inline: boolean): void {
     ui.style(__l10nStyle("h3")).label(T("Goals"));
     ui.column("goal-list", () => goals(Object.keys(st.cfg.goals)), { spacing: 2, width: w });
   }
+  const counters = Object.entries(st.cfg.objectives ?? {}) as [ObjectiveKind, number][];
+  if (counters.length) {
+    const objectiveNames: Record<ObjectiveKind, string> = {
+      cover: N("Clear covers"), lock: N("Open locks"), box: N("Break boxes"),
+      spill: N("Clear spills"), drop: N("Deliver cubes"), rocket: N("Forge rockets"),
+    };
+    const drawCounter = ([kind, need]: [ObjectiveKind, number]): void => {
+      const have = Math.min(st.objectives?.[kind] ?? 0, need);
+      ui.style(__l10nStyle(have >= need ? "goal-done" : "goal-text"))
+        .id(`goal-${kind}`).label(T("{objective} {have} / {goal}", {
+          objective: T(objectiveNames[kind]), have, goal: need,
+        }));
+    };
+    if (inline) ui.row("other-goals", () => counters.forEach(drawCounter), { width: w, wrap: true, gap: 8 });
+    else ui.column("other-goals", () => counters.forEach(drawCounter), { spacing: 3, width: w });
+  }
   lessonBox(w);
 }
 function lessonBox(w: number): void {
@@ -545,7 +597,8 @@ function lessonBox(w: number): void {
   const s = app.session!;
   if (!lb) return;
   let title: string, text: string;
-  if (lb.lesson) { title = T(lb.lesson.title); text = T(lb.lesson.text); }
+  if (lb.tip) { title = T(lb.tip[0]); text = T(lb.tip[1]); }
+  else if (lb.lesson) { title = T(lb.lesson.title); text = T(lb.lesson.text); }
   else {
     const cfg = s.cfg;
     title = T("How to play");
@@ -559,14 +612,17 @@ function lessonBox(w: number): void {
 }
 function statsRail(w: number, row: boolean): void {
   const st = app.session!.state;
-  const stats: [string, string, string, boolean][] = [["score", T("Score"), String(Rules.currentScore(st)), false]];
+  // Score Chase shows the best run to beat; untimed-move stages show the move par for a star.
+  const best = st.cfg.endless ? Sess.readLS<{ score: number }[]>("cubepop:score-best:v1", [])[0]?.score : undefined;
+  const par = app.session!.kind === "journey" || app.session!.kind === "challenge" ? st.cfg.par : undefined;
+  const stats: [string, string, string, boolean][] = [["score", T("Score"), String(Rules.currentScore(st)) + (best ? ` / ${best}` : ""), false]];
   if (st.cfg.endless) {
     const left = (st.moveBank ?? 0) - st.moves;
     stats.push(["wave", T("Wave"), String(st.wave), false], ["bank", T("Move bank"), String(left), left <= 3]);
   } else if (st.cfg.moveLimit) {
     const left = st.cfg.moveLimit - st.moves;
     stats.push(["moves", T("Moves"), String(left), left <= 3]);
-  } else stats.push(["moves", T("Moves"), String(st.moves), false]);
+  } else stats.push(["moves", T("Moves"), String(st.moves) + (par ? `  ★≤${par.moves}` : ""), false]);
   const tl = timeLeft();
   if (tl != null) stats.push(["time", T("Time"), Math.ceil(tl) + "s", tl < 15]);
   if (row) {
@@ -596,6 +652,7 @@ function tray(L: Layout): number {
   return r.height / L.sc;
 }
 
+let railOf: unknown = null, railWidth = 0, railTall = 0;
 function gameScreen(L: Layout, top: number): void {
   if (!app.session) { goHome(); return; }
   const f = frame();
@@ -621,7 +678,10 @@ function gameScreen(L: Layout, top: number): void {
   } else {
     const w = L.lw - 12;
     const g = ui.place("rail-left", { anchor: "top-start", x: 6, y: top + 6 }, () => ui.column("rail-left-col", () => goalsRail(w - 20, true), { style: "rail", width: w, spacing: 6 }), { width: w });
-    y0 = top + 6 + g.height / sc + 6;
+    // The wall keeps its place when a tip closes: the tallest rail of this round holds the space.
+    if (railOf !== app.session || railWidth !== L.lw) { railOf = app.session; railWidth = L.lw; railTall = 0; }
+    railTall = Math.max(railTall, g.height / sc);
+    y0 = top + 6 + railTall + 6;
     const s = ui.place("rail-right", { anchor: "bottom-start", x: 6, y: trayH + 2 }, () => ui.column("rail-right-col", () => statsRail(w - 20, true), { style: "rail", width: w }), { width: w });
     y1 -= s.height / sc + 8;
     x0 = 0; x1 = L.lw;
@@ -639,6 +699,11 @@ function gameScreen(L: Layout, top: number): void {
   // High and Ultra round the view's corners (the browser build's gfx-rounded-view).
   if (f.quality === "high" || f.quality === "ultra") roundCorners(X, Y, Wd, Hd, 12 * sc, P.bg);
   cellTargets();
+  if (app.gain && !app.overlay) {
+    const size = 34 * sc, x = X + Wd / 2, y = Y + 8 * sc;
+    draw.text(app.gain.text, x + 2 * sc, y + 2 * sc, __l10nDrawOptions({ size, color: "#3d2f23", align: "center" }));
+    draw.text(app.gain.text, x, y, __l10nDrawOptions({ size, color: "#ffd24a", align: "center" }));
+  }
 }
 /** A rail panel of fixed height whose content scrolls when taller. */
 function railPlace(id: string, x: number, y: number, w: number, h: number, styled: boolean, build: (w: number) => void, tight = false): void {
@@ -732,9 +797,11 @@ function resultsDialog(L: Layout): void {
   const st = s.state;
   const lesson = app.resultsLesson;
   const won = lesson ? true : !!st.terminal?.won;
+  const part = st.cfg.episode;
+  const episode = Content.EPISODES.find((chapter) => chapter.id === part?.id);
   dialogFrame(T("Results"), L, 560, (w) => {
     heading("h3", T("Results"), w, "results-h");
-    if (won && banner && L.lh > 420) {
+    if (won && banner && !episode && L.lh > 420) {
       const bh = Math.min(L.phone ? 96 : 150, w * 5 / 16);
       ui.widget("", { role: "none", size: { width: w, height: bh }, draw: (r, sx) => cover(banner!, r.x, r.y, r.width, r.height, 10 * sx.scale, ink(highContrast()).panel) });
     }
@@ -744,12 +811,19 @@ function resultsDialog(L: Layout): void {
     }
     const reason = resultReason(st);
     para(won ? T("You win — {reason}", { reason }) : reason, w, "results-headline", "results-headline");
+    if (won && episode && part) {
+      const completed = progress().completed;
+      const done = episodeCount(episode, completed);
+      episodeScene(episode, completed, w, L.phone ? 66 : 85);
+      para(done === episode.levels.length ? T("Scene complete: {scene}", { scene: T(episode.name) }) : T("Scene piece: {piece}", { piece: T(part.part) }), w, "body");
+    }
     const sc = st.score;
     const rows: [string, number][] = [
       [T("Cubes cleared ({n})", { n: sc.cubes }), sc.popPoints],
       [T("Group size bonus"), sc.groupBonus],
       [T("Specials forged ({n})", { n: sc.specialsMade }), sc.specialBonus],
       [T("Chain bonus (best ×{n})", { n: sc.chainsBest }), sc.chainBonus],
+      [T("Bomb bonus"), sc.bombBonus ?? 0],
       [T("Unused moves"), sc.moveBonus],
       [T("Time under par"), sc.timeBonus],
       [T("Wave bonus ({n})", { n: sc.waves }), sc.waveBonus],
@@ -767,7 +841,15 @@ function resultsDialog(L: Layout): void {
       }, { style: "score-total-row", width: w, align: "center" });
     }, { spacing: 0, width: w });
     const stars = s.stars();
-    if (won && stars) ui.style(__l10nStyle("stars-big")).id("results-stars").label(starsText(stars));
+    if (won && stars) {
+      ui.style(__l10nStyle("stars-big")).id("results-stars").label(starsText(stars));
+      // What the second and third stars ask for (Session.stars).
+      const par = st.cfg.par;
+      if (par && (s.kind === "journey" || s.kind === "challenge")) {
+        const mark = (ok: boolean) => (ok ? "★" : "☆");
+        para(`${mark(st.moves <= par.moves)} ${T("Moves")} ≤ ${par.moves}  ·  ${mark(st.elapsedMs <= par.timeSec * 1000)} ${T("Time")} ≤ ${par.timeSec}s`, w, "muted", "results-par");
+      }
+    }
     const lb = leaderboardLine();
     if (lb) para(lb, w, "ach-line", "results-lb");
     if (s.kind === "daily" && st.cfg.date) {
@@ -780,10 +862,12 @@ function resultsDialog(L: Layout): void {
       if (app.daily.status) para(app.daily.status, w, "muted", "daily-submit-status");
     }
   }, (w) => {
-    const btns: Btn[] = [{ id: "btn-results-retry", text: T("Retry"), act: restartRound }];
+    const btns: Btn[] = [];
     if (hasNext()) btns.push({ id: "btn-results-next", text: T("Next"), style: ["btn", "btn-primary"], act: resultsNext });
+    btns.push({ id: "btn-results-retry", text: T("Retry"), act: restartRound });
     btns.push({ id: "btn-results-menu", text: T("Menu"), act: resultsMenu });
-    btns.push({ id: "btn-copy-replay", text: T("Copy replay envelope"), act: copyReplay });
+    // The replay is for competing: only the rounds with a board offer it.
+    if (s.kind === "daily" || s.kind === "contest" || s.kind === "score") btns.push({ id: "btn-copy-replay", text: T("Copy replay envelope"), act: copyReplay });
     flow("results-buttons", btns, w, "start");
   }, () => { app.openedFrame = frame().frame; /* the results stay until a choice is made */ });
 }

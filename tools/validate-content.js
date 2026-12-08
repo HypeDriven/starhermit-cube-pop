@@ -41,10 +41,36 @@ function simulate(cfg, maxMoves, label) {
   return s;
 }
 
-// journey: legal, sane, and at least mechanically playable to a terminal state
+const episodeWins = {
+  j41: [[2, 1]], j42: [[2, 0], [0, 4]], j43: [[5, 0]], j44: [[1, 0], [2, 3]], j45: [[3, 2]],
+  j46: [[4, 3], [2, 4], [3, 3], [4, 2], [0, 3]], j47: [[4, 3], [4, 3], [0, 3]],
+  j48: [[6, 1], [6, 1], [6, 4]], j49: [[3, 3]], j50: [[4, 3], [6, 0]],
+};
+
+function verifyEpisodeWin(cfg) {
+  const moves = episodeWins[cfg.id];
+  check(Array.isArray(moves), cfg.id + ': authored winning route');
+  if (!moves) return;
+  let state = Rules.createGame(cfg);
+  for (const [i, [r, c]] of moves.entries()) {
+    const res = Rules.applyCommand(state, { type: 'pop', id: 'e-' + i, r, c, atMs: i * 1500 });
+    check(res.ok, cfg.id + ': authored move ' + (i + 1) + ' accepted');
+    if (!res.ok) return;
+    state = res.state;
+  }
+  check(state.terminal?.won, cfg.id + ': authored route wins');
+}
+
+// The classic Journey keeps its seeded quota checks. Each episode has a
+// deterministic winning route that reaches every color and board objective.
 for (const lvl of Content.JOURNEY) {
   check(lvl.version === Content.CONTENT_VERSION, lvl.id + ': versioned');
   check(lvl.seed > 0, lvl.id + ': seeded');
+  if (lvl.episode) {
+    check(Object.values(lvl.objectives || {}).some((n) => n > 0), lvl.id + ': typed goals');
+    verifyEpisodeWin(lvl);
+    continue;
+  }
   check(Object.keys(lvl.goals).length >= 2, lvl.id + ': ≥2 goals');
   const totalGoal = Object.values(lvl.goals).reduce((a, b) => a + b, 0);
   const capacity = lvl.board.rows * lvl.board.cols;

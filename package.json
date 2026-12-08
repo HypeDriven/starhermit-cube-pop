@@ -4,7 +4,7 @@
   "description": "Cube Pop — a cluster-pop puzzle in a 3D toy studio, on the StarHermit engine.",
   "scripts": {
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node tests/rules.test.js && node --test tests/session.test.mjs tests/i18n.test.mjs && node tools/validate-content.js",
+    "test:unit": "node tests/rules.test.js && node --test tests/session.test.mjs tests/i18n.test.mjs tests/contest.test.mjs && node tools/validate-content.js",
     "test:native": "node tests/native.mjs",
     "test:browser": "node tools/browser-play.mjs .",
     "test:server": "node tools/smoke-server.js",

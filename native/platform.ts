@@ -24,10 +24,10 @@
 //   JS SDK's submitScores did) with the rank on the high-score board.
 import type { JsonValue } from "starhermit:engine";
 import {
-  inviteLink as fetchInviteLink, leaderboards, onPlayerChange, player, serverNow, serverTime,
+  inviteLink as fetchInviteLink, leaderboards, onPlayerChange, player, serverNow, serverTime, type LeaderboardEntry,
 } from "starhermit:platform";
 import { saves, settings as store, storage } from "starhermit:storage";
-import { RNG, Sess, type Progress } from "./classic.ts";
+import { Contest, RNG, Sess, type Progress } from "./classic.ts";
 
 // --- the save and the localStorage shim ----------------------------------------------
 const PROGRESS_KEY = Sess.LS.progress;
@@ -226,9 +226,29 @@ export function timeTrusted(): boolean { try { return serverNow() !== null; } ca
 
 // --- the StarHermit high-score board ---------------------------------------------------
 /** Signed in only: post a finished round's total through score-script.js; { posted, rank }. Never rejects. */
-export async function postLeaderboard(total: number): Promise<{ posted: boolean; rank: number | null }> {
+export async function postLeaderboard(total: number, evidence?: Record<string, unknown>): Promise<{ posted: boolean; rank: number | null }> {
   try {
-    const r = await leaderboards.submitScore("high-score", Math.max(0, Math.round(total)));
+    const score = Math.max(0, Math.round(total));
+    const r = evidence
+      ? await leaderboards.submitScore(Contest.BOARD_KEY, { score, evidence: evidence as JsonValue })
+      : await leaderboards.submitScore("high-score", score);
+    if (evidence && r.accepted) void refreshContestStandings(Contest.windowAt(nowMs()).opens);
     return { posted: r.accepted, rank: r.rank };
   } catch { return { posted: false, rank: null }; }
+}
+
+let contestStart = 0;
+let contestEntries: readonly LeaderboardEntry[] = [];
+export function contestStandings(start: number): readonly LeaderboardEntry[] {
+  return start === contestStart ? contestEntries : [];
+}
+export async function refreshContestStandings(start: number): Promise<void> {
+  contestStart = start;
+  try {
+    const board = (await leaderboards.list()).find(item => item.key === Contest.BOARD_KEY);
+    const rows = board ? (await leaderboards.entries(board.id, { pageSize: 25 })).items : [];
+    if (contestStart === start) contestEntries = rows.filter(row => row.submittedAt >= start).slice(0, 10);
+  } catch {
+    if (contestStart === start) contestEntries = [];
+  }
 }

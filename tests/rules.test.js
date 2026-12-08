@@ -59,6 +59,173 @@ function playToEnd(cfg, maxMoves) {
   return { state, log };
 }
 
+function authoredState(colors, setup, cfgOver) {
+  const cells = colors.flatMap((row, r) => row.map((color, c) => ({ r, c, color })));
+  return Rules.createGame(baseCfg(Object.assign({
+    board: { rows: colors.length, cols: colors[0].length },
+    goals: {},
+    boardSetup: { cells, ...setup }
+  }, cfgOver)));
+}
+
+test('a cover, lock and box take wall hits while color and typed goals both remain required', () => {
+  const state = authoredState([
+    [0, 2, 3, 2, 3],
+    [0, 0, 1, 3, 2],
+    [1, 2, 3, 2, 1],
+    [3, 1, 2, 1, 2]
+  ], {
+    obstacles: [
+      { r: 0, c: 0, kind: 'cover' },
+      { r: 2, c: 0, kind: 'lock' },
+      { r: 1, c: 2, kind: 'box' }
+    ],
+    specials: [{ r: 2, c: 4, s: Rules.S_ROCKET_H }]
+  }, { goals: { 0: 2 }, objectives: { cover: 1, lock: 1, box: 1 } });
+  assert.strictEqual(Rules.checkPop(state, 0, 0), Rules.INVALID.BLOCKED);
+  assert.strictEqual(Rules.checkPop(state, 1, 2), Rules.INVALID.BLOCKED);
+  assert.strictEqual(Rules.groupAt(state, 1, 0).length, 2);
+  assert.strictEqual(Rules.hint(state).why, 'goal');
+
+  const first = Rules.applyCommand(state, { type: 'pop', r: 1, c: 0 });
+  assert.ok(first.ok);
+  assert.strictEqual(first.state.goals[0], 2);
+  assert.deepStrictEqual(first.state.objectives, { cover: 1, lock: 0, box: 0 });
+  assert.strictEqual(first.state.obstacles[2][0].hp, 1);
+  assert.strictEqual(first.state.obstacles[1][2].hp, 1);
+  assert.strictEqual(first.state.terminal, null);
+  assert.strictEqual(state.obstacles[2][0].hp, 2);
+
+  const second = Rules.applyCommand(first.state, { type: 'pop', r: 2, c: 4 });
+  assert.ok(second.ok);
+  assert.deepStrictEqual(second.state.objectives, { cover: 1, lock: 1, box: 1 });
+  assert.strictEqual(second.state.terminal.reason, Rules.TERMINAL.GOALS);
+  assert.ok(second.events.filter(e => e.type === 'obstacle-hit').every(e => e.hp === 0));
+});
+
+test('a lock ignores a direct beam unless a neighboring cube is cleared', () => {
+  const state = authoredState([
+    [0, 2, 3, 2, 3],
+    [1, 2, 1, 3, 2],
+    [1, 2, 3, 2, 1]
+  ], {
+    obstacles: [
+      { r: 1, c: 1, kind: 'box', hp: 1 },
+      { r: 1, c: 2, kind: 'lock', hp: 1 },
+      { r: 1, c: 3, kind: 'cover' }
+    ],
+    specials: [{ r: 1, c: 0, s: Rules.S_ROCKET_H }]
+  }, { objectives: { lock: 1, box: 1, cover: 1 } });
+  const result = Rules.applyCommand(state, { type: 'pop', r: 1, c: 0 });
+  assert.ok(result.ok);
+  assert.deepStrictEqual(result.state.objectives, { lock: 0, box: 1, cover: 1 });
+  assert.strictEqual(result.state.obstacles[1][2].hp, 1);
+  assert.strictEqual(result.state.terminal, null);
+});
+
+test('spill spreads once into a vacancy and hitting it prevents spread that turn', () => {
+  const state = authoredState([
+    [0, 2, 3, 2, 3],
+    [1, 2, 1, 3, 2],
+    [1, 2, 3, 2, 1],
+    [0, 0, 2, 1, 2]
+  ], {
+    obstacles: [{ r: 0, c: 3, kind: 'spill', hp: 2 }],
+    gaps: [{ r: 0, c: 2 }],
+    specials: [{ r: 0, c: 4, s: Rules.S_ROCKET_H }]
+  }, { objectives: { spill: 1 } });
+  const first = Rules.applyCommand(state, { type: 'pop', r: 3, c: 0 });
+  assert.ok(first.ok);
+  assert.deepStrictEqual(first.events.filter(e => e.type === 'spill-grow'), [
+    { type: 'spill-grow', r: 0, c: 2, fromR: 0, fromC: 3 }
+  ]);
+  assert.strictEqual(first.state.grid[0][2], null);
+  assert.strictEqual(first.state.obstacles[0][2].kind, 'spill');
+  const stored = Rules.deserialize(Rules.serialize(first.state));
+  assert.strictEqual(Rules.hashState(stored), Rules.hashState(first.state));
+
+  const second = Rules.applyCommand(stored, { type: 'pop', r: 0, c: 4 });
+  assert.ok(second.ok);
+  assert.ok(!second.events.some(e => e.type === 'spill-grow'));
+  assert.strictEqual(second.state.objectives.spill, 1);
+  assert.strictEqual(second.state.obstacles[0][3].hp, 1);
+  assert.strictEqual(Rules.goalsComplete(second.state), false);
+});
+
+test('a marked drop rides gravity through a blast while rocket goals count group forges', () => {
+  const state = authoredState([
+    [2, 3, 1, 2, 3, 1],
+    [1, 2, 3, 1, 2, 0],
+    [2, 3, 1, 3, 1, 2],
+    [0, 0, 0, 0, 0, 2]
+  ], {
+    drops: [{ r: 0, c: 5 }],
+    specials: [{ r: 2, c: 5, s: Rules.S_ROCKET_V }]
+  }, { objectives: { drop: 1, rocket: 1 } });
+  assert.strictEqual(Rules.checkPop(state, 0, 5), Rules.INVALID.BLOCKED);
+  assert.strictEqual(state.score.specialsMade, 0);
+
+  const blast = Rules.applyCommand(state, { type: 'pop', r: 2, c: 5 });
+  assert.ok(blast.ok);
+  assert.deepStrictEqual(blast.state.objectives, { drop: 1, rocket: 0 });
+  assert.deepStrictEqual(blast.events.find(e => e.type === 'drop'), { type: 'drop', r: 3, c: 5 });
+  assert.strictEqual(blast.state.terminal, null);
+
+  const forged = Rules.applyCommand(blast.state, { type: 'pop', r: 3, c: 0 });
+  assert.ok(forged.ok);
+  assert.strictEqual(forged.state.objectives.rocket, 1);
+  assert.strictEqual(forged.state.terminal.reason, Rules.TERMINAL.GOALS);
+});
+
+test('mixed chain fusion widens either firing order and awards exactly one contest bomb bonus', () => {
+  const colors = Array.from({ length: 5 }, (_, r) => Array.from({ length: 6 }, (_, c) => (r + c) % 4));
+  const setup = { specials: [
+    { r: 2, c: 2, s: Rules.S_ROCKET_H },
+    { r: 2, c: 3, s: Rules.S_BOMB }
+  ] };
+  for (const c of [2, 3]) {
+    const fused = Rules.applyCommand(authoredState(colors, setup, {
+      fusion: true, scoreOnly: true, bombBlastBonus: 200, moveLimit: 2, timeLimitSec: 75
+    }), { type: 'pop', r: 2, c });
+    assert.ok(fused.ok);
+    assert.strictEqual(fused.state.terminal, null);
+    assert.strictEqual(fused.state.score.bombBonus, 200);
+    assert.strictEqual(fused.state.score.cubes, 18);
+    assert.strictEqual(Rules.currentScore(fused.state), 455);
+    const combined = fused.events.find(e => e.type === 'fusion');
+    assert.ok(combined.cells.some(p => p.r === 1 && p.c === 0));
+    assert.ok(combined.cells.some(p => p.r === 3 && p.c === 5));
+    assert.strictEqual(new Set(combined.cells.map(p => p.r + ':' + p.c)).size, 18);
+
+    const ordinary = Rules.applyCommand(authoredState(colors, setup, {
+      scoreOnly: true, bombBlastBonus: 200, moveLimit: 1
+    }), { type: 'pop', r: 2, c });
+    assert.strictEqual(ordinary.state.score.cubes, 12);
+    assert.strictEqual(ordinary.state.terminal.reason, Rules.TERMINAL.MOVES);
+    assert.ok(!ordinary.events.some(e => e.type === 'fusion'));
+
+    const timed = Rules.applyCommand(fused.state, { type: 'tick', atMs: 75000 });
+    assert.strictEqual(timed.state.terminal.reason, Rules.TERMINAL.TIME);
+    assert.strictEqual(timed.state.score.total, 455);
+  }
+});
+
+test('replay counts each chained bomb once and scores placements only when fired', () => {
+  const colors = Array.from({ length: 5 }, (_, r) => Array.from({ length: 5 }, (_, c) => (r + c) % 4));
+  const state = authoredState(colors, { specials: [
+    { r: 2, c: 2, s: Rules.S_BOMB },
+    { r: 2, c: 3, s: Rules.S_BOMB }
+  ] }, { fusion: true, scoreOnly: true, bombBlastBonus: 200 });
+  assert.strictEqual(state.score.bombBonus, 0);
+  const cmd = { type: 'pop', r: 2, c: 2 };
+  const result = Rules.applyCommand(state, cmd);
+  assert.strictEqual(result.state.score.bombBonus, 400);
+  assert.strictEqual(result.events.filter(e => e.type === 'blast' && e.special === Rules.S_BOMB).length, 2);
+  assert.ok(!result.events.some(e => e.type === 'fusion'));
+  const replay = Rules.applyCommand(Rules.deserialize(Rules.serialize(state)), cmd);
+  assert.strictEqual(Rules.hashState(replay.state), Rules.hashState(result.state));
+});
+
 // ---------- creation & determinism ----------
 
 test('creation is deterministic for same seed', () => {
@@ -492,11 +659,15 @@ test('fuzz: random legal play never produces NaN scores or dead states', () => {
 // ---------- content validation ----------
 
 test('all journey stages are legal, winnable-shaped, and solvable by greedy play of early ones', () => {
-  assert.strictEqual(Content.JOURNEY.length, 40);
+  assert.strictEqual(Content.CLASSIC_JOURNEY_COUNT, 40);
+  assert.strictEqual(Content.JOURNEY.length,
+    Content.CLASSIC_JOURNEY_COUNT + Content.EPISODES.reduce((total, episode) => total + episode.levels.length, 0));
   for (const lvl of Content.JOURNEY) {
     assert.ok(lvl.seed > 0 && lvl.board.rows >= 5 && lvl.board.cols >= 5, lvl.id + ' sane board');
     for (const g in lvl.goals) assert.ok(+g < lvl.colors, lvl.id + ' goal color in range');
-    assert.ok(Object.keys(lvl.goals).length >= 2, lvl.id + ' has goals');
+    assert.ok(lvl.episode
+      ? Object.keys(lvl.goals).length + Object.keys(lvl.objectives || {}).length > 0
+      : Object.keys(lvl.goals).length >= 2, lvl.id + ' has goals');
     const s = Rules.createGame(lvl);
     assert.ok(Rules.legalActions(s).length > 0, lvl.id + ' starts playable');
     assert.ok(lvl.par && lvl.par.moves > 0 && lvl.par.timeSec > 0, lvl.id + ' has par values');

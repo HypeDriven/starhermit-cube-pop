@@ -6,11 +6,8 @@
 // (js/gfx.js TABLE / BUDGETS) keyed by the level's quality tier, with the
 // dust motes and the burst cap scaled within the tier by the level's particle
 // budget against the tier's anchor level (quantum, molecular, terrestrial,
-// galactic), at most 4×. The runtime owns the rest of what the old Graphics
-// panel did: Auto and the level choice, render scale and the pixel-ratio cap,
-// adaptive resolution and the frame-rate limit and readout. The per-category
-// overrides of the old panel are not offered (the runtime's Options choose a
-// level).
+// galactic), at most 4×. The runtime chooses the base level and applies Auto
+// or Custom graphics, render scale, adaptive resolution and the frame cap.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

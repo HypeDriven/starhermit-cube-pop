@@ -49,9 +49,9 @@
   //  rocketAt, bombAt, parMoves, parTimeSec, themeIdx, intro]
   // goals[i] is the quota for color i (0 = not required). 99 = mechanic off.
   var J = [
-    ['j01','First Pops',        201,6,6,4,[10,10,0,0],        0,  0,99,99, 9, 90,0,'Tap any group of 2+ matching cubes to pop them. Fill the goals on the left.'],
-    ['j02','Bigger is Better',  202,6,6,4,[12,12,0,0],        0,  0,99,99,10, 95,0,'Bigger groups score more. Hunt for the largest cluster.'],
-    ['j03','Rockets',           203,6,6,4,[14,0,14,0],        0,  0, 5,99,12,105,0,'New: pop 5+ cubes at once to forge a rocket. Tap a rocket to clear its whole line.'],
+    ['j01','First Pops',        201,6,6,4,[10,10,0,0],        0,  0, 5,99,12, 90,0,'Tap any group of 2+ matching cubes to pop them. Fill the goals.'],
+    ['j02','Bigger is Better',  202,6,6,4,[12,12,0,0],        0,  0, 5,99,13, 95,0,'Bigger groups score more. Hunt for the largest cluster.'],
+    ['j03','Rockets',           203,6,6,4,[14,0,14,0],        0,  0, 5,99,12,105,0,'A group of 5+ leaves a rocket on the tapped cube. Tap the rocket to clear its whole row or column. Taller groups make column rockets; wider groups make row rockets.'],
     ['j04','Move Budget',       204,6,6,4,[10,10,10,0],      18,  0, 5,99,12,110,0,'New: a move limit. Every tap must count.'],
     ['j05','Tall Orders',       205,6,6,4,[12,12,0,0],       18,  0, 5,99,11,110,0,''],
     ['j06','Bombs Away',        206,6,6,4,[20,0,0,20],       16,  0, 5, 8,13,120,0,'New: pop 8+ cubes for a bomb that clears everything around it.'],
@@ -111,6 +111,90 @@
   }
 
   var JOURNEY = J.map(expandLevel);
+  var CLASSIC_JOURNEY_COUNT = JOURNEY.length;
+
+  // Boards after j40 assemble two original studio scenes. Each completed board
+  // contributes one part. The ordinary completed-level keys keep the scene saved.
+  var EPISODES = [
+    { id: 'music-box', name: 'Wind-Up Workshop', theme: 1,
+      description: 'Build a music box one part at a time, from its wooden case to the winding key.', levels: [] },
+    { id: 'lantern-dock', name: 'Lantern Dock', theme: 2,
+      description: 'Light the toy dock and guide a little lantern boat out onto the water.', levels: [] }
+  ];
+
+  function episodeLevel(episode, id, name, part, seed, size, moves, intro, goals, objectives, boardSetup, fusion) {
+    var level = expandLevel([id, name, seed, size, size, 4, goals, moves, 0, 5, 8,
+      moves - 4, 80, episode.theme, intro], JOURNEY.length);
+    level.episode = { id: episode.id, part: part };
+    level.objectives = objectives;
+    level.boardSetup = boardSetup;
+    if (fusion) level.fusion = true;
+    episode.levels.push(level);
+    JOURNEY.push(level);
+    return level;
+  }
+
+  function arrangedCells(rows) {
+    var cells = [];
+    rows.forEach(function (row, r) {
+      Array.from(row).forEach(function (color, c) {
+        if (color !== '.') cells.push({ r: r, c: c, color: Number(color) });
+      });
+    });
+    return cells;
+  }
+
+  episodeLevel(EPISODES[0], 'j41', 'Plans on the Bench', 'Wooden case', 641, 6, 12,
+    'Pop the cherry group beside the two covers to uncover the plans.', [], { cover: 2 }, {
+      cells: arrangedCells(['......', '..2...', '..00..', '..03..']),
+      obstacles: [{ r: 1, c: 2, kind: 'cover' }, { r: 3, c: 3, kind: 'cover' }]
+    });
+  episodeLevel(EPISODES[0], 'j42', 'A Crate of Cogs', 'Brass gears', 642, 6, 13,
+    'Use the ready rockets to open the boxes and uncover the gears.', [], { box: 2 }, {
+      obstacles: [{ r: 2, c: 4, kind: 'box' }, { r: 3, c: 2, kind: 'box', hp: 1 }],
+      specials: [{ r: 2, c: 0, s: 1 }, { r: 2, c: 2, s: 2 }, { r: 0, c: 4, s: 2 }]
+    });
+  episodeLevel(EPISODES[0], 'j43', 'Fetch the Spring', 'Coiled spring', 643, 6, 10,
+    'Clear beneath the marked spring so it falls out through the bottom of the wall.', [], { drop: 1 }, {
+      drops: [{ r: 4, c: 2 }], specials: [{ r: 5, c: 0, s: 1 }]
+    });
+  var chimes = episodeLevel(EPISODES[0], 'j44', 'Tune the Chimes', 'Chime pins', 644, 6, 12,
+    'Forge two rockets from groups of five or more. The red and yellow groups sit apart.', [], { rocket: 2 }, {
+      cells: arrangedCells(['000231', '000321', '223231', '332233', '212111', '322111'])
+    });
+  chimes.bombAt = 99;
+  episodeLevel(EPISODES[0], 'j45', 'Turn the Key', 'Winding key', 645, 7, 12,
+    'Fire the rocket beside the bomb. Together they can reach both boxes.', [], { box: 2 }, {
+      obstacles: [{ r: 2, c: 0, kind: 'box', hp: 1 }, { r: 4, c: 6, kind: 'box', hp: 1 }],
+      specials: [{ r: 3, c: 2, s: 1 }, { r: 3, c: 3, s: 3 }]
+    }, true);
+
+  episodeLevel(EPISODES[1], 'j46', 'Clean the Slipway', 'Dock planks', 646, 6, 13,
+    'Clear the spills before they spread, then gather the cherry cubes for the dock.', [12], { spill: 2 }, {
+      obstacles: [{ r: 2, c: 2, kind: 'spill' }, { r: 4, c: 2, kind: 'spill' }],
+      specials: [{ r: 3, c: 2, s: 3 }]
+    });
+  episodeLevel(EPISODES[1], 'j47', 'Untie the Ropes', 'Mooring post', 647, 7, 15,
+    'Pop or fire beside a lock to loosen it. All three ropes need two hits each.', [], { lock: 3 }, {
+      obstacles: [{ r: 3, c: 1, kind: 'lock' }, { r: 3, c: 5, kind: 'lock' }, { r: 5, c: 3, kind: 'lock' }],
+      specials: [{ r: 2, c: 3, s: 1 }, { r: 4, c: 3, s: 1 }]
+    });
+  episodeLevel(EPISODES[1], 'j48', 'Lower the Lanterns', 'Pier lanterns', 648, 7, 14,
+    'Guide both lanterns down through the wall. Keep an eye on the bottom row.', [], { drop: 2 }, {
+      drops: [{ r: 3, c: 2 }, { r: 4, c: 5 }], specials: [{ r: 6, c: 0, s: 1 }]
+    });
+  episodeLevel(EPISODES[1], 'j49', 'Ready the Boat', 'Lantern boat', 649, 7, 14,
+    'Open the crates and keep the nearby spills from blocking your way.', [], { box: 2, spill: 2 }, {
+      obstacles: [{ r: 2, c: 2, kind: 'box', hp: 1 }, { r: 4, c: 4, kind: 'box', hp: 1 },
+        { r: 2, c: 4, kind: 'spill' }, { r: 4, c: 2, kind: 'spill' }],
+      specials: [{ r: 3, c: 3, s: 3 }]
+    });
+  episodeLevel(EPISODES[1], 'j50', 'Launch at Dusk', 'Launch beacon', 650, 7, 15,
+    'Fuse the ready specials, then bring down the final light.', [], { cover: 2, drop: 1 }, {
+      obstacles: [{ r: 3, c: 2, kind: 'cover' }, { r: 3, c: 4, kind: 'cover' }],
+      specials: [{ r: 3, c: 3, s: 2 }, { r: 4, c: 3, s: 3 }, { r: 6, c: 0, s: 1 }],
+      drops: [{ r: 5, c: 6 }]
+    }, true);
 
   // ---------- challenges ----------
   function challenge(o) {
@@ -326,6 +410,8 @@
     COLORS: COLORS,
     THEMES: THEMES,
     JOURNEY: JOURNEY,
+    CLASSIC_JOURNEY_COUNT: CLASSIC_JOURNEY_COUNT,
+    EPISODES: EPISODES,
     CHALLENGES: CHALLENGES,
     PRACTICE: PRACTICE,
     SCORE_CHASE: SCORE_CHASE,
